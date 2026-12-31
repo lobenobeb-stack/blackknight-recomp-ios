@@ -1,0 +1,47 @@
+name: iOS unsigned IPA (milestone 4 launcher + runtime)
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host logic tests (fiber/memory/MSL/TEV/touch/audio)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+      - name: ARM64 fiber asm syntax check
+        run: clang --target=arm64-apple-ios15.0 -c runtime/platform/ios/fiber_arm64.S -o /tmp/fiber_arm64.o
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+          xcodebuild -list -project ios/BlackKnightRecompIOS.xcodeproj
+      - name: Build unsigned app (launcher + C++ runtime, arm64)
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/BlackKnightRecompIOS.xcodeproj \
+            -scheme BlackKnightRecompIOS -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build-dd build | tail -50
+      - name: Package unsigned IPA
+        run: |
+          APP=build-dd/Build/Products/Release-iphoneos/BlackKnightRecompIOS.app
+          test -d "$APP" || { echo "ERROR: $APP missing"; find build-dd -name '*.app' | head; exit 1; }
+          test -f "$APP/BlackKnightRecompIOS" || { echo "ERROR: executable missing"; ls -la "$APP"; exit 1; }
+          file "$APP/BlackKnightRecompIOS" | grep -q arm64 || { echo "ERROR: executable is not arm64"; file "$APP/BlackKnightRecompIOS"; exit 1; }
+          rm -rf Payload BlackKnightRecompIOS-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry BlackKnightRecompIOS-unsigned.ipa Payload
+          ls -lh BlackKnightRecompIOS-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlackKnightRecompIOS-unsigned-ipa
+          path: BlackKnightRecompIOS-unsigned.ipa
+          if-no-files-found: error

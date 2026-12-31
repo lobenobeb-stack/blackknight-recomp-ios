@@ -1,0 +1,22 @@
+// Audio output interface (milestone 1). Original, GPL-2.0-only.
+// AX HLE (adapted, Dolphin-derived) pushes 48kHz stereo s16; iOS backend
+// is AVAudioEngine (milestone 4). Host stub counts samples for tests.
+#pragma once
+#include <cstdint>
+#include <cstddef>
+namespace bkr {
+class IAudioOut {
+ public:
+  virtual ~IAudioOut()=default;
+  virtual bool Init(uint32_t sample_rate)=0;
+  virtual void PushStereo(const int16_t* interleaved, size_t frames)=0;
+  virtual void Shutdown()=0;
+};
+class CountingAudioOut : public IAudioOut {
+ public:
+  bool Init(uint32_t r) override { if(r!=48000) return false; rate=r; return true; }
+  void PushStereo(const int16_t*, size_t frames) override { total_frames+=frames; }
+  void Shutdown() override {}
+  uint32_t rate=0; uint64_t total_frames=0;
+};
+} // namespace bkr

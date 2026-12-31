@@ -1,0 +1,57 @@
+cmake_minimum_required(VERSION 3.21)
+project(blackknight_recomp_ios C CXX ASM)
+if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 17)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+enable_testing()
+
+# Private builds point this at the generated TU produced on Gabe's PC
+# from his own disc; the placeholder keeps public CI linking with zero
+# game-derived code. Never commit the real generated sources.
+set(BKR_GENERATED_SRC "generated_placeholder/generated_dispatch.cpp"
+    CACHE FILEPATH "Generated dispatch TU (private in real builds)")
+
+add_library(bkr_spike STATIC
+  runtime/platform/ios/fiber.cpp
+  runtime/gx/msl_emitter.cpp
+  runtime/wiinative/wpad_hle.c
+  runtime/wiinative/gx_texture.c
+  runtime/wiinative/gx_fifo.c
+  runtime/wiinative/disc_fs.c
+  runtime/wiinative/gx_metal.c
+  runtime/wiinative/gx_softfb.c
+  ${BKR_GENERATED_SRC})
+target_include_directories(bkr_spike PUBLIC runtime)
+if(NOT MSVC)
+  target_compile_options(bkr_spike PRIVATE -Wall -Wextra)
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
+  target_sources(bkr_spike PRIVATE runtime/platform/ios/fiber_arm64.S)
+endif()
+if(APPLE)
+  target_sources(bkr_spike PRIVATE
+    runtime/gx/metal_renderer.mm
+    runtime/audio/audio_out_ios.mm
+    runtime/platform/ios/ios_platform.mm)
+  target_link_libraries(bkr_spike PUBLIC "-framework Metal"
+    "-framework QuartzCore" "-framework Foundation"
+    "-framework AVFoundation")
+else()
+  target_sources(bkr_spike PRIVATE runtime/platform/ios/platform_stubs.cpp)
+endif()
+
+foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12)
+  add_executable(${t} tests/${t}.cpp)
+  target_link_libraries(${t} PRIVATE bkr_spike m)
+  if(NOT MSVC)
+    # Tests assert; Release defines NDEBUG which would compile every
+    # check (and its side effects) out and make ctest vacuous in CI.
+    target_compile_options(${t} PRIVATE -UNDEBUG)
+  endif()
+  add_test(NAME ${t} COMMAND ${t})
+endforeach()

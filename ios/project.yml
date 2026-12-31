@@ -1,0 +1,62 @@
+# XcodeGen spec; CI runs `xcodegen generate` then xcodebuild unsigned.
+# Milestone 4: explicit shared scheme (xcodebuild -scheme fails without
+# one), C++ runtime sources linked into the app target so CI proves the
+# runtime compiles for arm64 iOS, bridging header for Swift<->runtime.
+name: BlackKnightRecompIOS
+options:
+  bundleIdPrefix: com.gabe
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  BlackKnightRecompIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: BlackKnightRecompIOS
+        excludes:
+          - Info.plist
+      - path: ../runtime/gx/msl_emitter.cpp
+      - path: ../runtime/gx/metal_renderer.mm
+      - path: ../runtime/audio/audio_out_ios.mm
+      - path: ../runtime/platform/ios/fiber.cpp
+      - path: ../runtime/platform/ios/fiber_arm64.S
+      - path: ../runtime/platform/ios/ios_platform.mm
+      - path: ../generated_placeholder/generated_dispatch.cpp
+      - path: ../runtime/wiinative/wpad_hle.c
+      - path: ../runtime/wiinative/gx_texture.c
+      - path: ../runtime/wiinative/gx_fifo.c
+      - path: ../runtime/wiinative/disc_fs.c
+      - path: ../runtime/wiinative/gx_metal.c
+      - path: ../runtime/wiinative/gx_softfb.c
+    info:
+      path: BlackKnightRecompIOS/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gabe.blackknightrecomp
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        DEVELOPMENT_TEAM: ""
+        CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/../runtime"
+        SWIFT_OBJC_BRIDGING_HEADER: "BlackKnightRecompIOS/BKRBridge.h"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+schemes:
+  BlackKnightRecompIOS:
+    build:
+      targets:
+        BlackKnightRecompIOS: all
+    run:
+      config: Release
+    archive:
+      config: Release
