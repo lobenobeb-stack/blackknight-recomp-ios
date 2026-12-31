@@ -1,0 +1,15 @@
+BlackKnightRecomp iOS (WiiNative faster route)
+
+This project adapts, under the GNU General Public License v2.0 only,
+BlackKnightRecomp by yunophilia (https://github.com/yunophilia/BlackKnightRecomp),
+a static recompilation of Sonic and the Black Knight (Wii). Dolphin-derived
+parts (AX audio HLE, hardware behaviour) are GPL-2.0-or-later; Dolphin is
+credited accordingly. runtime/wiinative/ contains Gabe's own WiiNative code
+(wpad_hle, gx_texture) integrated verbatim under GPL-2.0-only.
+Milestone 0 spike code in this tree is original work
+for the iOS port and is offered under GPL-2.0-only to match the fork.
+
+No Nintendo/Sega game data is included. A legally acquired copy of the game
+is required; generated code and game data derived from it stay private and
+are never committed or distributed. Any distributed build containing adapted
+GPL code must ship corresponding source with license and credits intact.
