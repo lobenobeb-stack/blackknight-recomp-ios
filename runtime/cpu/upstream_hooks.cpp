@@ -102,7 +102,7 @@ void QueueCb(uint32_t cb, uint32_t chan, uint32_t result) {
 namespace bkr {
 const HookDiagnostics& GetHookDiagnostics() { return g_diag; }
 void ResetHookDiagnostics() { g_diag = HookDiagnostics{}; }
-__attribute__((visibility("default"), used)) bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn) {
+bool RegisterPpcFuncCore(uint32_t guest_pc, PPCFunc fn) {
   if (!fn || g_funcs.count(guest_pc)) return false;
   g_funcs[guest_pc] = fn;
   return true;
@@ -877,14 +877,33 @@ OVR(KPADReadCore, 0x80574558) {
 // anchor below): the freestanding adapter in the generated dylib
 // registers thunks and reads the guest base through these, so no
 // libc++ type (DispatchTable/unordered_map) crosses dlopen.
-namespace bkr {
-__attribute__((visibility("default"), used)) uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
-}  // namespace bkr
+// m57: Xcode LTO internalized the C++ definitions of
+// bkr::GuestBaseSlot/RegisterPpcFunc even with LLVM_LTO=NO,
+// -fno-lto and exported_symbols_list (Codemagic builds 14-17:
+// undefined initial-undefines, -object_path_lto still present).
+// Define the exact mangled symbols the private generated dylib
+// references as extern "C" asm-labelled functions instead; the
+// C++ names above are inline wrappers over these cores.
+namespace {
+uint8_t* g_guest_base_slot = nullptr;
+}  // namespace
 extern "C" __attribute__((visibility("default"), used))
-uint8_t** bkr_guest_base_slot() { return &bkr::GuestBaseSlot(); }
+uint8_t** bkr_guest_base_slot() { return &g_guest_base_slot; }
+extern "C" __attribute__((visibility("default"), used))
+uint8_t** bkr_guest_base_slot_mangled()
+    __asm__("_ZN3bkr13GuestBaseSlotEv");
+extern "C" __attribute__((visibility("default"), used))
+uint8_t** bkr_guest_base_slot_mangled() { return &g_guest_base_slot; }
 extern "C" __attribute__((visibility("default"), used))
 bool bkr_register_ppc_func(uint32_t pc, void* fn) {
-  return bkr::RegisterPpcFunc(pc, (PPCFunc)fn);
+  return bkr::RegisterPpcFuncCore(pc, (PPCFunc)fn);
+}
+extern "C" __attribute__((visibility("default"), used))
+bool bkr_register_ppc_func_mangled(uint32_t pc, void* fn)
+    __asm__("_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE");
+extern "C" __attribute__((visibility("default"), used))
+bool bkr_register_ppc_func_mangled(uint32_t pc, void* fn) {
+  return bkr::RegisterPpcFuncCore(pc, (PPCFunc)fn);
 }
 extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_register(void* table, uint32_t pc,
                                       void* fn) {
@@ -895,8 +914,8 @@ extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_regist
 extern "C" __attribute__((used, visibility("default")))
 void* const bkr_ovr_anchor[] = {
     (void*)&bkr_dispatch_register,
-    (void*)&bkr::GuestBaseSlot,
-    (void*)&bkr::RegisterPpcFunc,
+    (void*)&bkr_guest_base_slot,
+    (void*)&bkr_register_ppc_func,
     // m47: every hook/global generated code references. The first
     // on-phone dlopen failed with _bkr_ppc_mem_fault not found:
     // -export_dynamic only exports symbols the linker kept, and

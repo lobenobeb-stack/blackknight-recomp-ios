@@ -40,7 +40,8 @@ namespace bkr {
 // == nullptr forever. The slot is defined once in the main
 // executable (upstream_hooks.cpp, anchored for export) and the
 // dylib resolves it via dynamic_lookup.
-uint8_t*& GuestBaseSlot();
+extern "C" uint8_t** bkr_guest_base_slot();
+inline uint8_t*& GuestBaseSlot() { return *bkr_guest_base_slot(); }
 inline void SetGuestBase(uint8_t* base) { GuestBaseSlot() = base; }
 inline uint8_t* GuestBase() { return GuestBaseSlot(); }
 

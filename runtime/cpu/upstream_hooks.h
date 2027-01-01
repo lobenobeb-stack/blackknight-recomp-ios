@@ -47,7 +47,11 @@ void ResetHookDiagnostics();
 // The private adapter registers every fn_X here (generate_adapter.py
 // emits RegisterPpcFunc calls when the decl header is ppc_recomp.h);
 // public builds register none, so indirect calls count uncovered.
-bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn);
+bool RegisterPpcFuncCore(uint32_t guest_pc, PPCFunc fn);
+extern "C" bool bkr_register_ppc_func(uint32_t guest_pc, void* fn);
+inline bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn) {
+  return bkr_register_ppc_func(guest_pc, (void*)fn);
+}
 size_t PpcFuncCount();
 // MMIO: session registers Hollywood blocks; unregistered = fault.
 void SetMmioBus(MmioBus* bus);  // nullptr clears
