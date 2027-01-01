@@ -30,9 +30,9 @@ void FiberInit(Fiber&, uint8_t*, size_t, void (*)(void*), void*)
 void FiberSwitch(Fiber&, Fiber&) __attribute__((weak));
 }  // namespace bkr
 
-extern "C" volatile uint32_t g_ppcIrqPending; volatile uint32_t g_ppcIrqPending = 0;
-extern "C" uint32_t g_tasProbe[16]; uint32_t g_tasProbe[16] = {};
-extern "C" uint32_t g_cfgFrameRate; uint32_t g_cfgFrameRate = 30;
+extern "C" __attribute__((visibility("default"), used)) volatile uint32_t g_ppcIrqPending = 0;
+extern "C" __attribute__((visibility("default"), used)) uint32_t g_tasProbe[16] = {};
+extern "C" __attribute__((visibility("default"), used)) uint32_t g_cfgFrameRate = 30;
 #ifdef BKR_CALL_COUNTS
 extern "C" uint32_t g_callCounts[0x200000] = {};
 #endif
@@ -971,5 +971,5 @@ void* const bkr_ovr_anchor[] = {
     (void*)&ovr_WPADControlExtension,
     (void*)&ovr_KPADReadCore,
 };
-extern "C" const size_t bkr_ovr_anchor_count =
+extern "C" __attribute__((visibility("default"), used)) const size_t bkr_ovr_anchor_count =
     sizeof(bkr_ovr_anchor) / sizeof(bkr_ovr_anchor[0]);
