@@ -53,6 +53,10 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         DEVELOPMENT_TEAM: ""
         CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+        # m54: LTO internalizes C++ hook symbols the private
+        # generated dylib resolves via dynamic_lookup, even with
+        # exported_symbols_list (Codemagic undefined-symbol proof).
+        LLVM_LTO: "NO"
         # List form (shim first): a single space-joined string is
         # parsed inconsistently by XcodeGen/Xcode list settings.
         HEADER_SEARCH_PATHS:
