@@ -24,6 +24,40 @@ run never leaves a corrupt IPA blocking the retry.
 """
 import argparse, hashlib, json, os, pathlib, plistlib, sys, zipfile
 
+# --- m46: generated-dylib Mach-O gate (keep in sync: inject+verify) ---
+# The dlopen route only boots if the injected file is a real arm64
+# MH_DYLIB for iOS exporting bkr_generated_module_info. A wrong-arch
+# or macOS-platform file would fail dlopen on the phone with no
+# useful message, so refuse it here on the PC instead.
+def macho_dylib_info(data):
+    import struct
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe":
+        return "not a 64-bit Mach-O"
+    cputype, _sub, filetype, ncmds, _sz = struct.unpack(
+        "<IIIII", data[4:24])
+    if cputype != 0x0100000C:
+        return f"CPU type 0x{cputype:08x} is not arm64"
+    if filetype != 6:
+        return f"Mach-O filetype {filetype} is not MH_DYLIB (6)"
+    off, platform = 32, None
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack("<II", data[off:off + 8])
+        if cmdsize < 8:
+            break
+        if cmd == 0x32 and off + 12 <= len(data):
+            platform = struct.unpack("<I", data[off + 8:off + 12])[0]
+        elif cmd == 0x25:
+            platform = 2
+        off += cmdsize
+    if platform is not None and platform != 2:
+        return f"Mach-O platform {platform} is not iOS (2)"
+    if b"bkr_generated_module_info" not in data:
+        return "bkr_generated_module_info export missing"
+    return None  # usable
+
+
 # --- PNG white/blank-icon check (keep in sync: inject + verify) ---
 # Stdlib-only decode (non-interlaced, 8/16-bit). Returns
 # (width, height, blank_fraction|None): fraction of sampled pixels
@@ -106,6 +140,10 @@ def main():
     ap.add_argument("--ipa", required=True)
     ap.add_argument("--private-dir", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--require-dylib", action="store_true",
+                    help="refuse unless Generated/"
+                         "BlackKnightGenerated.dylib is present and "
+                         "a usable arm64 iOS dylib (boot route b)")
     a = ap.parse_args()
     ipa, priv, out = map(pathlib.Path, (a.ipa, a.private_dir, a.out))
     if out.exists(): return fail("output exists; refusing to overwrite")
@@ -167,15 +205,31 @@ def main():
                     return fail(f"unexpected Generated file: {rel} "
                                 "(only BlackKnightGenerated.dylib)")
                 files.append((p, rel))
+    has_dylib = any(rel == "Frameworks/BlackKnightGenerated.dylib"
+                    for _p, rel in files)
+    if a.require_dylib and not has_dylib:
+        return fail("--require-dylib: Generated/"
+                    "BlackKnightGenerated.dylib missing from the "
+                    "private dir. Build it first: python tools\\"
+                    "build_generated_dylib.py (auto-locates your "
+                    "generated code; nothing uploads), then "
+                    "re-inject. Without it the IPA shows "
+                    "\"Can't boot yet\".")
+    if not has_dylib:
+        print("WARNING: no generated dylib in private dir -- this "
+              "IPA has no game code linked and will show "
+              "\"Can't boot yet\" on Play. Build it with "
+              "tools/build_generated_dylib.py and re-inject with "
+              "--require-dylib for the boot route.",
+              file=sys.stderr)
     for _p, rel in files:
         if rel == "Frameworks/BlackKnightGenerated.dylib":
-            head = _p.read_bytes()[:8]
-            # Mach-O 64 magic + CPU_TYPE_ARM64 (0x0100000C, LE).
-            if head[:4] != b"\xcf\xfa\xed\xfe" or \
-                    head[4:8] != b"\x0c\x00\x00\x01":
-                return fail("BlackKnightGenerated.dylib is not an "
-                            "arm64 Mach-O (cross-compile it with "
-                            "tools/build_generated_dylib.py)")
+            problem = macho_dylib_info(_p.read_bytes())
+            if problem:
+                return fail("BlackKnightGenerated.dylib is not "
+                            f"usable on the phone: {problem} "
+                            "(rebuild it with tools/"
+                            "build_generated_dylib.py)")
     bundle_names = [rel for _p, rel in files]
     if len(bundle_names) != len(set(bundle_names)):
         return fail("duplicate bundle names after artwork canonicalisation")
@@ -320,6 +374,7 @@ def main():
             raise
     print(f"OK private IPA written: {out} ({len(files)} private files, "
           f"icon={'yours (from background)' if icon_from_background else 'yours' if icon_bytes else 'default medieval'}, background={'yours' if any(r.startswith('Artwork/background.') for _p, r in files) else 'medieval gradient'}, "
+          f"generated_dylib={'yes' if has_dylib else 'NO (will not boot)'}, "
           f"contents not printed)")
     return 0
 

@@ -30,6 +30,13 @@ def main():
     if out.exists() and not a.force:
         return fail("output exists; refusing to overwrite (use --force)")
     if not gen.is_dir(): return fail("generated dir not found")
+    # m46: generated/rene8p holds only the mapping table; the
+    # ppc_recomp.N.cpp TUs + adapter live in generated/ (Gabe's
+    # layout). Pointing at rene8p walks up instead of failing.
+    if not list(gen.glob("ppc_recomp*.cpp")) and \
+            list(gen.parent.glob("ppc_recomp*.cpp")):
+        print(f"note: no TUs in {gen}; using parent {gen.parent}")
+        gen = gen.parent
     cpps = [p for p in gen.rglob("*") if p.is_file() and p.suffix == ".cpp"]
     if not cpps: return fail("no generated .cpp files in generated dir")
     if not any(p.name == "generated_adapter.cpp" for p in cpps):

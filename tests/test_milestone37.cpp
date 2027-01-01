@@ -93,14 +93,19 @@ int main() {
   assert(s.stats().wgp_bytes == 7);
   assert(s.stats().fifo_bytes >= 7);
 
-  // PI/VI: retrace asserts VI cause; mask gates pending; ack clears.
+  // PI/VI: retrace asserts VI cause only when a DI is enabled
+  // (m46: asserting it every field latched the line forever);
+  // mask gates pending; DI-status clear + ack drops it.
   mmio_write32(0xCC003004, kPiVi | kPiDi | kPiIpc | kPiPeToken |
                                kPiPeFinish);
   assert(s.RunFrame());
+  assert(!(mmio_read32(0xCC003000) & kPiVi));  // no DI enabled yet
+  mmio_write32(0xCC002028, 1u << 28);          // enable DI0
+  assert(s.RunFrame());
   assert(mmio_read32(0xCC003000) & kPiVi);
-  mmio_write32(0xCC003000, kPiVi);          // ack
-  assert(!(mmio_read32(0xCC003000) & kPiVi) ||
-         (mmio_read32(0xCC002028) & 0x80000000u) == 0);
+  mmio_write32(0xCC002028, 0);                 // clear DI status
+  mmio_write32(0xCC003000, kPiVi);             // ack
+  assert(!(mmio_read32(0xCC003000) & kPiVi));
 
   // IPC/IOS: open /dev/di, DVDLowRead ioctl, FS save round-trip,
   // readdir + getusage ioctlv, ES title id, unknown device error.

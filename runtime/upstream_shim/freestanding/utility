@@ -1,0 +1,29 @@
+// Freestanding shim header (m46). Windows LLVM ships clang +
+// ld64.lld but no libc++ headers for the iOS target, so Gabe's
+// real dylib compile died at ppc_context.h: 'cmath' file not
+// found. These minimal headers let the generated TUs + adapter
+// compile with -nostdinc++ and NO libc++ at all. ABI safety:
+// only C types, C library functions (resolved from libSystem /
+// the main executable via dynamic_lookup at dlopen), compiler
+// builtins, and layout-identical structs (static_asserted) are
+// used -- no std::string/unordered_map or any libc++ type ever
+// crosses the dylib boundary. GPL-2.0-only, original.
+#pragma once
+
+#include <type_traits>
+namespace std {
+template <typename T> struct remove_reference { using type = T; };
+template <typename T> struct remove_reference<T&> { using type = T; };
+template <typename T> struct remove_reference<T&&> { using type = T; };
+template <typename T>
+constexpr typename remove_reference<T>::type&& move(T&& v) noexcept {
+  return static_cast<typename remove_reference<T>::type&&>(v);
+}
+template <typename T> constexpr T&& forward(
+    typename remove_reference<T>::type& v) noexcept {
+  return static_cast<T&&>(v);
+}
+template <typename A, typename B> struct pair {
+  A first; B second;
+};
+}  // namespace std

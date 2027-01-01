@@ -501,4 +501,37 @@ chk((root / "tools/build_generated_dylib.py").exists(),
     "m45 build_generated_dylib.py missing")
 chk((root / "docs/BOOT_ROUTES.md").exists(),
     "m45 docs/BOOT_ROUTES.md missing")
-print("static_check ok (m45)")
+# m46 route-(b) hardening + IRQ-latch boot fixes. Gabe's first
+# dry-run auto-located generated/rene8p (mapping only) and failed
+# "no ppc_recomp*.cpp"; TUs live in generated/. Discovery must
+# stay recursive with the rene8p walk-up, adapter beside the TUs.
+bld = (root / "tools/build_generated_dylib.py").read_text()
+for needle in ("collect_sources", "using parent", "find_regions",
+               "BlackKnightRecomp-upstream", "generated_adapter.cpp",
+               "--allow-missing-tools", "macho_dylib_info",
+               "-nostdinc++", "stale adapter"):
+    chk(needle in bld, f"m46 dylib builder missing {needle}")
+for tool in ("inject_private.py", "verify_injection.py"):
+    t = (root / "tools" / tool).read_text()
+    chk("--require-dylib" in t and "macho_dylib_info" in t,
+        f"m46 {tool} require-dylib/Mach-O gate missing")
+chk("couldn't load" in bridge_mm and "dylibProblem" in bridge_mm,
+    "m46 bridge plain dlopen diagnostics missing")
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("cp_idle_", "write-1-to-clear"):
+    chk(needle in hw, f"m46 hollywood IRQ latch fix missing {needle}")
+chk("monotonic" in (root / "runtime/cpu/upstream_hooks.cpp").read_text(),
+    "m46 retrace monotonic fix missing")
+# m46 freestanding shims: Windows LLVM has no libc++ for iOS;
+# Gabe's compile died on 'cmath'. Shims must exist + builder use.
+for name in ("cmath", "cstdint", "cstring", "cstdlib", "cstddef",
+             "type_traits", "utility", "cpu/cpu_context.h",
+             "cpu/generated_link.h", "cpu/ppc_context_bridge.h"):
+    chk((root / "runtime/upstream_shim/freestanding" / name).exists(),
+        f"m46 freestanding shim missing {name}")
+chk("-nostdinc++" in bld and "freestanding" in bld,
+    "m46 builder must compile freestanding -nostdinc++")
+chk("bkr_dispatch_register" in
+    (root / "runtime/cpu/upstream_hooks.cpp").read_text(),
+    "m46 dispatch-register C boundary missing")
+print("static_check ok (m46)")

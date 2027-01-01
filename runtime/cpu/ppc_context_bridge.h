@@ -34,7 +34,13 @@ namespace bkr {
 // the masked arena in kernel/guest_memory.h, so the base is the arena
 // pointer and generated addressing must go through CanonAddr-aware
 // helpers -- exact upstream addressing is a private-build gate).
-inline uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
+// m46: NOT an inline static -- the adapter thunks live in the
+// dlopened generated dylib, and an inline-function static is a
+// separate copy per binary, so the dylib would see GuestBase()
+// == nullptr forever. The slot is defined once in the main
+// executable (upstream_hooks.cpp, anchored for export) and the
+// dylib resolves it via dynamic_lookup.
+uint8_t*& GuestBaseSlot();
 inline void SetGuestBase(uint8_t* base) { GuestBaseSlot() = base; }
 inline uint8_t* GuestBase() { return GuestBaseSlot(); }
 

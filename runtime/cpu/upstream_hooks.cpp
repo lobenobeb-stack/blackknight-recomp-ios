@@ -6,6 +6,8 @@
 // named in upstream_hooks.h. Guest memory access here goes through
 // the shim ld/st helpers (masked arena + MMIO trap + fault count).
 #include "upstream_hooks.h"
+#include "cpu_context.h"  // m46 bkr_dispatch_register
+#include "ppc_context_bridge.h"  // m46 GuestBaseSlot definition
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -108,7 +110,14 @@ bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn) {
 size_t PpcFuncCount() { return g_funcs.size(); }
 void SetMmioBus(MmioBus* bus) { g_mmio = bus; }
 void SetPadProvider(PadProvider p) { g_pad = std::move(p); }
-void SetRetraceCount(uint32_t v) { g_retrace = v; }
+void SetRetraceCount(uint32_t v) {
+  // m46 monotonic: the guest self-clock (ppc_check_irq) advances
+  // g_retrace at 60Hz while guest code blocks, and RunFrame sets
+  // it from its frame counter; an absolute store could move the
+  // count backwards, so a guest polling VIGetRetraceCount for a
+  // target field could wait forever / see time reverse.
+  if (v > g_retrace) g_retrace = v;
+}
 uint32_t RetraceCount() { return g_retrace; }
 void SetTimebaseTicks(uint64_t v) { g_tb_offset = v - (HostTb() - g_tb_offset); }
 uint64_t TimebaseTicks() { return HostTb(); }
@@ -864,7 +873,22 @@ OVR(KPADReadCore, 0x80574558) {
 // executable via dynamic lookup. Anchor every override so the
 // linker cannot dead-strip them from the public IPA, and export
 // them with -export_dynamic (ios/project.yml).
+// m46 dylib boundary helpers (exported via -export_dynamic +
+// anchor below): the freestanding adapter in the generated dylib
+// registers thunks and reads the guest base through these, so no
+// libc++ type (DispatchTable/unordered_map) crosses dlopen.
+namespace bkr {
+uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
+}  // namespace bkr
+extern "C" bool bkr_dispatch_register(void* table, uint32_t pc,
+                                      void* fn) {
+  if (!table || !fn) return false;
+  return ((bkr::DispatchTable*)table)->Register(
+      pc, (bkr::GuestFn)fn);
+}
 extern "C" void* const bkr_ovr_anchor[] = {
+    (void*)&bkr_dispatch_register,
+    (void*)&bkr::GuestBaseSlot,
     (void*)&ovr_OSSaveContext,
     (void*)&ovr_OSLoadContext,
     (void*)&ovr_OSInitContext,

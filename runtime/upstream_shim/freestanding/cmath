@@ -1,0 +1,59 @@
+// Freestanding shim header (m46). Windows LLVM ships clang +
+// ld64.lld but no libc++ headers for the iOS target, so Gabe's
+// real dylib compile died at ppc_context.h: 'cmath' file not
+// found. These minimal headers let the generated TUs + adapter
+// compile with -nostdinc++ and NO libc++ at all. ABI safety:
+// only C types, C library functions (resolved from libSystem /
+// the main executable via dynamic_lookup at dlopen), compiler
+// builtins, and layout-identical structs (static_asserted) are
+// used -- no std::string/unordered_map or any libc++ type ever
+// crosses the dylib boundary. GPL-2.0-only, original.
+#pragma once
+
+// libm functions are declared, not defined: they resolve from
+// libSystem at dlopen (dynamic_lookup), same symbols the main
+// executable's libc++ would call. No math is reimplemented here.
+extern "C" {
+double trunc(double); double ceil(double); double floor(double);
+double nearbyint(double); double rint(double); double round(double);
+double ldexp(double, int); double frexp(double, int*);
+double sqrt(double); double fabs(double); double pow(double, double);
+double fmod(double, double); double sin(double); double cos(double);
+double tan(double); double asin(double); double acos(double);
+double atan(double); double atan2(double, double);
+double exp(double); double log(double); double log2(double);
+double log10(double); double copysign(double, double);
+float truncf(float); float ceilf(float); float floorf(float);
+float nearbyintf(float); float sqrtf(float); float fabsf(float);
+float ldexpf(float, int); float powf(float, float);
+float fmodf(float, float); float sinf(float); float cosf(float);
+}
+namespace std {
+using ::trunc; using ::ceil; using ::floor; using ::nearbyint;
+using ::rint; using ::round; using ::ldexp; using ::frexp;
+using ::sqrt; using ::fabs; using ::pow; using ::fmod;
+using ::sin; using ::cos; using ::tan; using ::asin; using ::acos;
+using ::atan; using ::atan2; using ::exp; using ::log;
+using ::log2; using ::log10; using ::copysign;
+inline float trunc(float v) { return truncf(v); }
+inline float ceil(float v) { return ceilf(v); }
+inline float floor(float v) { return floorf(v); }
+inline float nearbyint(float v) { return nearbyintf(v); }
+inline float sqrt(float v) { return sqrtf(v); }
+inline float fabs(float v) { return fabsf(v); }
+inline float ldexp(float v, int e) { return ldexpf(v, e); }
+inline float pow(float a, float b) { return powf(a, b); }
+inline float fmod(float a, float b) { return fmodf(a, b); }
+inline float sin(float v) { return sinf(v); }
+inline float cos(float v) { return cosf(v); }
+inline bool isnan(double v) { return __builtin_isnan(v); }
+inline bool isnan(float v) { return __builtin_isnan(v); }
+inline bool isinf(double v) { return __builtin_isinf(v); }
+inline bool isinf(float v) { return __builtin_isinf(v); }
+inline bool isfinite(double v) { return __builtin_isfinite(v); }
+inline bool isfinite(float v) { return __builtin_isfinite(v); }
+inline double fmin(double a, double b) { return __builtin_fmin(a, b); }
+inline double fmax(double a, double b) { return __builtin_fmax(a, b); }
+inline float fmin(float a, float b) { return __builtin_fminf(a, b); }
+inline float fmax(float a, float b) { return __builtin_fmaxf(a, b); }
+}  // namespace std

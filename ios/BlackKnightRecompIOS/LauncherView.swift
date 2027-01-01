@@ -615,7 +615,16 @@ struct GameView: View {
     // One plain line when boot is blocked. The full diagnostics
     // detail string stays internal (FPS token only).
     private var blockedMessage: String {
-        stage.contains("placeholder")
+        // m46: one plain line naming the actual gate (missing
+        // game code file vs unloadable vs mismatched), matching
+        // the bridge detail instead of one vague placeholder line.
+        if stage.contains("couldn't load") {
+            return detail.isEmpty
+                ? "The game code file couldn't load. Rebuild it "
+                  + "on your PC and inject again."
+                : detail
+        }
+        return stage.contains("placeholder")
             ? "This build has no game code linked yet."
             : "This build can't start the game yet."
     }

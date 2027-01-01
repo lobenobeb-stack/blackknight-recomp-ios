@@ -1,4 +1,4 @@
-# Status — 2027-01-01 (milestone 44: compact medieval controls)
+# Status — 2027-01-01 (milestone 46: dylib route hardening + IRQ fixes)
 
 Honest status: **NOT playable yet, no first-level proof. Gabe
 reports launcher + title/menu booting, first level no; Codemagic
@@ -793,3 +793,36 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
   private Mac build -- proven path, unchanged. No upload of
   generated/private code in any route. Still not playable, no
   boot proof until iPhone title/menu/first level.
+
+## Milestone 46 (route-b hardening, Gabe dry-run layout fix, IRQ audit)
+- Gabe dry-ran build_generated_dylib.py on his PC (LLVM installed,
+  adapter at BlackKnightRecomp-upstream/generated/
+  generated_adapter.cpp): ERROR no ppc_recomp*.cpp in
+  generated\rene8p. Root cause: auto-locate preferred rene8p,
+  which holds only ppc_func_mapping.cpp/ppc_symbols.h; the
+  ppc_recomp.N.cpp TUs + ppc_regions.cpp + adapter live in
+  generated/. Discovery now recursive, prefers generated/, walks
+  up from rene8p, accepts TU subfolders/PPC_GEN_FUNC variants,
+  adapter beside TUs, clang/ld64.lld + libc++ header discovery
+  (-nostdinc++), dry-run validates adapter vs manifest, clearer
+  one-next-step errors, up-to-date object skipping.
+- Inject/verify: --require-dylib gates + Mach-O validation
+  (arm64 MH_DYLIB, iOS platform, bkr_generated_module_info
+  export); no-dylib inject warns Play will show "Can't boot yet".
+- Bridge dlopen diagnostics in plain words (missing / couldn't
+  load + dlerror / doesn't match game data), validated-module
+  caching only, blocked screen shows the actual reason.
+- Boot audit IRQ-latch fixes (test_milestone46): VI line asserted
+  every retrace forever, CP read-idle latched, DISR/AICR status
+  bits not write-1-to-clear (DI/AI lines re-pended after ack),
+  retrace count could move backwards vs guest self-clock.
+- Real dylib compile (277 TUs, dry-run ok) then failed
+  ppc_context.h 'cmath' file not found: Windows LLVM has no
+  libc++ for iOS. Freestanding shim headers shipped
+  (runtime/upstream_shim/freestanding/, -nostdinc++, layout-
+  asserted cpu headers, bkr_dispatch_register C boundary,
+  GuestBaseSlot moved into main executable); synthetic TU +
+  adapter arm64 iOS freestanding compile proven in test_tools.
+- Still not playable / no boot proof: Codemagic IPA placeholder;
+  route (b) dylib build on Gabe's PC or private Mac route, then
+  inject + SideStore first-level proof, remains the gate.

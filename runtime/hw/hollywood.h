@@ -77,6 +77,7 @@ struct Hollywood {
     ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
     ai_sample_count_ = 0;
+    cp_idle_ = false;
     // ARAM contents survive a session restart like hardware RAM
     // would across a guest reboot only if re-uploaded; clear it so
     // a stale DSP image is never silently reused.
@@ -88,9 +89,11 @@ struct Hollywood {
     if (on_fifo) on_fifo(fifo_buf.data(), fifo_buf.size());
     stats.fifo_flushes++;
     fifo_buf.clear();
-    // FIFO drained: CP read-idle interrupt line asserts (level).
-    pi_.SetLevel(kPiCp, true);
-    UpdateIrq();
+    // FIFO drained: CP read-idle line asserts until the guest
+    // acks it or writes new FIFO work (m46: it latched forever,
+    // so enabling the CP interrupt meant an IRQ storm).
+    cp_idle_ = true;
+    RefreshLevels();
   }
   void RegisterInto(MmioBus& bus) {
     // CP, PE, VI, PI, MI, DSP, DI/SI/EXI/AI page, WGP; CC + CD.
@@ -164,6 +167,11 @@ struct Hollywood {
     uint32_t mask = MmioLaneMask(ea, width);
     if (IsIpc(ea)) { IpcWrite(off, v, mask); return true; }
     if (block == 0x008000) {  // write-gather pipe: exact FIFO bytes
+      if (cp_idle_) {  // new work: CP no longer read-idle (m46)
+        cp_idle_ = false;
+        pi_.SetLevel(kPiCp, false);
+        UpdateIrq();
+      }
       uint32_t raw = v >> MmioLaneShift(ea, width);
       for (int i = width - 1; i >= 0; i--)
         fifo_buf.push_back((uint8_t)(raw >> (8 * i)));
@@ -173,7 +181,8 @@ struct Hollywood {
       return true;
     }
     uint32_t key = ea & 0xFFFFCu;  // lane writes merge into the aligned reg
-    uint32_t merged = (Reg(key) & ~mask) | (v & mask);
+    uint32_t old_reg = Reg(key);
+    uint32_t merged = (old_reg & ~mask) | (v & mask);
     regs_[key] = merged;
     if (block == 0x003000 && off == 0x00) {
       // PI cause ack: clear acked device lines (level model: a line
@@ -184,6 +193,7 @@ struct Hollywood {
       // / draw-done wait never completing cleanly).
       if (merged & kPiPeToken) pe_token_status_ = false;
       if (merged & kPiPeFinish) pe_finish_status_ = false;
+      if (merged & kPiCp) cp_idle_ = false;  // m46 ack drains idle
       pi_.Ack(merged);
       RefreshLevels();
     } else if (block == 0x003000 && off == 0x04) {
@@ -196,14 +206,18 @@ struct Hollywood {
       // (SDK RMW) or 1 (write-to-clear); accept both: a write that
       // touches the register with enable preserved clears status
       // unless the guest is only enabling (status was 0).
-      if (Reg(key) & 0x80000000u) regs_[key] = merged & ~0x80000000u;
-      bool any = false;
-      for (uint32_t o = 0x28; o <= 0x34; o += 4)
-        any |= (Reg(0x002000 + o) & 0x80000000u) != 0;
-      if (!any) pi_.SetLevel(kPiVi, false);
-      UpdateIrq();
+      if (old_reg & 0x80000000u) regs_[key] = merged & ~0x80000000u;
+      RefreshLevels();  // m46: VI level follows DI status bits
     } else if (block == 0x006000 && off == 0x00) {
-      RefreshLevels();  // DISR ack deasserts PI DI when status clear
+      // DISR TCINT/DEINT/CVRINT (bits 1/2/5) are write-1-to-clear
+      // on hardware (Dolphin DI model); masks/break store as
+      // written. m46: merged-store kept the status bits set
+      // forever, so the DI line re-pended after every ack and
+      // DVD completion waits spun in the IRQ handler.
+      uint32_t written = merged;
+      regs_[key] = (written & ~0x26u) |
+                   (old_reg & 0x26u & ~written);
+      RefreshLevels();
     } else if (block == 0x006000 && off == 0x1C && (merged & 1u)) {
       DiTransfer();
     } else if (block == 0x005000 && off == 0x00) {
@@ -223,7 +237,10 @@ struct Hollywood {
     } else if (block == 0x005000 && off == 0x34 && (merged & 0x8000u)) {
       DspDma(merged);
     } else if (block == 0x006000 && off == 0xC00) {
-      RefreshLevels();  // AICR ack/enable changes AI line
+      // AICR AIINT (bit3) is write-1-to-clear (m46, same latch
+      // bug as DISR); PSTAT/mask bits store as written.
+      if (merged & 0x8u) regs_[key] = merged & ~0x8u;
+      RefreshLevels();
     }
     return true;
   }
@@ -243,7 +260,10 @@ struct Hollywood {
         ai_sample_count_ >= aiit) {
       regs_[0x006C00] = aicr | 0x8u;  // AI interrupt status
     }
-    pi_.SetLevel(kPiVi, true);
+    // m46: VI line asserts only when an enabled DIx actually
+    // latched status; asserting it every field latched it
+    // forever (RefreshLevels never cleared VI), IRQ-storming
+    // any guest that unmasked VI before enabling a DI.
     RefreshLevels();
   }
   // Session drains Gabe gx_fifo pe_events into here (BP 0x47/0x48
@@ -322,6 +342,11 @@ struct Hollywood {
     pi_.SetLevel(kPiAi, (aicr & 0x8u) != 0);
     if (!pe_token_status_) pi_.SetLevel(kPiPeToken, false);
     if (!pe_finish_status_) pi_.SetLevel(kPiPeFinish, false);
+    bool vi = false;
+    for (uint32_t o = 0x28; o <= 0x34; o += 4)
+      vi |= (Reg(0x002000 + o) & 0x80000000u) != 0;
+    pi_.SetLevel(kPiVi, vi);
+    pi_.SetLevel(kPiCp, cp_idle_);
     UpdateIrq();
   }
   void UpdateIrq() { if (on_irq) on_irq(pi_.pending()); }
@@ -402,6 +427,7 @@ struct Hollywood {
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
   uint32_t ai_sample_count_ = 0;
+  bool cp_idle_ = false;
   std::vector<uint8_t> aram_;
 };
 }  // namespace bkr

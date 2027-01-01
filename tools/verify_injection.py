@@ -19,6 +19,40 @@ manifest.json against the embedded PrivateManifest.json, and
 """
 import argparse, hashlib, json, pathlib, plistlib, struct, sys, zipfile
 
+# --- m46: generated-dylib Mach-O gate (keep in sync: inject+verify) ---
+# The dlopen route only boots if the injected file is a real arm64
+# MH_DYLIB for iOS exporting bkr_generated_module_info. A wrong-arch
+# or macOS-platform file would fail dlopen on the phone with no
+# useful message, so refuse it here on the PC instead.
+def macho_dylib_info(data):
+    import struct
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe":
+        return "not a 64-bit Mach-O"
+    cputype, _sub, filetype, ncmds, _sz = struct.unpack(
+        "<IIIII", data[4:24])
+    if cputype != 0x0100000C:
+        return f"CPU type 0x{cputype:08x} is not arm64"
+    if filetype != 6:
+        return f"Mach-O filetype {filetype} is not MH_DYLIB (6)"
+    off, platform = 32, None
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack("<II", data[off:off + 8])
+        if cmdsize < 8:
+            break
+        if cmd == 0x32 and off + 12 <= len(data):
+            platform = struct.unpack("<I", data[off + 8:off + 12])[0]
+        elif cmd == 0x25:
+            platform = 2
+        off += cmdsize
+    if platform is not None and platform != 2:
+        return f"Mach-O platform {platform} is not iOS (2)"
+    if b"bkr_generated_module_info" not in data:
+        return "bkr_generated_module_info export missing"
+    return None  # usable
+
+
 # --- PNG white/blank-icon check (keep in sync: inject + verify) ---
 # Stdlib-only decode (non-interlaced, 8/16-bit). Returns
 # (width, height, blank_fraction|None): fraction of sampled pixels
@@ -103,6 +137,10 @@ def main():
     ap.add_argument("--manifest")
     ap.add_argument("--expect-functions", type=int)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--require-dylib", action="store_true",
+                    help="error unless Frameworks/"
+                         "BlackKnightGenerated.dylib is present and "
+                         "usable (boot route b)")
     a = ap.parse_args()
     diag = {"ipa": str(a.ipa), "ok": False, "errors": [], "warnings": []}
     def err(m): diag["errors"].append(m)
@@ -158,13 +196,27 @@ def main():
                         prefix + "Frameworks/"
                         "BlackKnightGenerated.dylib" in names)
                     if diag["generated_dylib"]:
-                        head = z.read(
+                        blob = z.read(
                             prefix + "Frameworks/"
-                            "BlackKnightGenerated.dylib")[:8]
-                        if head[:4] != b"\xcf\xfa\xed\xfe" or \
-                                head[4:8] != b"\x0c\x00\x00\x01":
+                            "BlackKnightGenerated.dylib")
+                        diag["generated_dylib_bytes"] = len(blob)
+                        problem = macho_dylib_info(blob)
+                        diag["generated_dylib_usable"] = \
+                            problem is None
+                        if problem:
                             err("BlackKnightGenerated.dylib is not "
-                                "arm64 Mach-O")
+                                f"usable on the phone: {problem}")
+                    else:
+                        diag["generated_dylib_usable"] = False
+                        msg = ("no generated dylib: placeholder "
+                               "build, Play will show \"Can't boot "
+                               "yet\" (build it with tools/"
+                               "build_generated_dylib.py, inject "
+                               "with --require-dylib)")
+                        if a.require_dylib:
+                            err(msg)
+                        else:
+                            diag["warnings"].append(msg)
                     diag["icon_files"] = [
                         n[len(prefix):] for n in names
                         if n.startswith(prefix + "AppIcon")

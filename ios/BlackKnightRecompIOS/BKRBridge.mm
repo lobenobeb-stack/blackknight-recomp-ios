@@ -378,15 +378,57 @@ NSString* StageName(bkr::BootStage s) {
   // resolve from this executable (-export_dynamic). Absent or
   // unloadable dylib = placeholder stage, honestly reported.
   const bkr::GeneratedModule* modPtr = &bkr::GeneratedModuleInfo();
+  // m46 plain-wording dlopen diagnostics: Gabe's photo only said
+  // "no game code linked", which cannot tell missing file from
+  // unloadable file from wrong-game pairing. Name which one, in
+  // words, on the blocked screen. Only a validated module is
+  // cached; failures retry on the next Play (re-injected IPA).
   static const bkr::GeneratedModule* dylibMod = nullptr;
+  NSString* dylibProblem = nil;  // nil = loaded+validated or n/a
   if (modPtr->placeholder && !dylibMod) {
     NSString* dylibPath = [bundle stringByAppendingPathComponent:
         @"Frameworks/BlackKnightGenerated.dylib"];
-    void* handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_LOCAL);
-    if (handle) {
-      using ModuleFn = const bkr::GeneratedModule* (*)();
-      auto fn = (ModuleFn)dlsym(handle, "bkr_generated_module_info");
-      if (fn) dylibMod = fn();
+    if (![NSFileManager.defaultManager fileExistsAtPath:dylibPath]) {
+      dylibProblem = @"missing";
+    } else {
+      dlerror();  // clear stale error
+      void* handle = dlopen(dylibPath.UTF8String,
+                            RTLD_NOW | RTLD_LOCAL);
+      if (!handle) {
+        const char* e = dlerror();
+        dylibProblem = [NSString stringWithFormat:
+            @"couldn't load (%s)", e ? e : "unknown dlopen error"];
+      } else {
+        using ModuleFn = const bkr::GeneratedModule* (*)();
+        auto fn = (ModuleFn)dlsym(handle,
+                                  "bkr_generated_module_info");
+        if (!fn) {
+          dylibProblem = @"couldn't load (no "
+                         @"bkr_generated_module_info export)";
+        } else {
+          const bkr::GeneratedModule* cand = fn();
+          if (!cand || cand->placeholder || !cand->register_all) {
+            dylibProblem = @"couldn't load (empty module)";
+          } else if (!bkr::IsSupportedGameId(cand->game_id) ||
+                     (gen.function_count &&
+                      cand->function_count != gen.function_count) ||
+                     (gen.entry_pc &&
+                      cand->entry_pc != gen.entry_pc)) {
+            dylibProblem = [NSString stringWithFormat:
+                @"doesn't match this game data (dylib %s, %llu "
+                @"functions, entry 0x%08x; manifest %llu, "
+                @"0x%08x) -- rebuild the dylib and manifest from "
+                @"the same generated code",
+                cand->game_id ?: "?",
+                (unsigned long long)cand->function_count,
+                cand->entry_pc,
+                (unsigned long long)gen.function_count,
+                gen.entry_pc];
+          } else {
+            dylibMod = cand;  // validated: cache for the process
+          }
+        }
+      }
     }
   }
   if (dylibMod && !dylibMod->placeholder) modPtr = dylibMod;
@@ -429,14 +471,33 @@ NSString* StageName(bkr::BootStage s) {
   p.stage = StageName(stage);
   // Honest next-step detail (m32): counts only, never file contents.
   if (stage == bkr::BootStage::kNoGeneratedCode) {
+    // m46: say exactly which gate failed, plainly, with the fix.
+    NSString* why;
+    if (!dylibProblem) {
+      why = @"The game code file loaded but registered no "
+            @"functions. Rebuild it on your PC "
+            @"(tools/build_generated_dylib.py), re-inject with "
+            @"--require-dylib, SideStore again.";
+    } else if ([dylibProblem isEqualToString:@"missing"]) {
+      why = @"No game code file inside this build yet. On your "
+            @"PC: python tools\\build_generated_dylib.py, then "
+            @"inject with --require-dylib and SideStore again. "
+            @"(Or the private Mac build.)";
+    } else {
+      why = [NSString stringWithFormat:
+          @"The game code file %@. Rebuild it on your PC "
+          @"(tools/build_generated_dylib.py), re-inject with "
+          @"--require-dylib, SideStore again.", dylibProblem];
+    }
     p.detail = [NSString stringWithFormat:
-        @"Game data inside: %zu files. Manifest functions: %llu. "
-         "Linked generated functions: %zu (placeholder build). "
-         "Next: private Mac build linking your generated code + "
-         "adapter, then inject GameData/artwork and SideStore again. "
-         "Standalone native port -- no emulator, no ISO importer.",
-        data.files.size(), (unsigned long long)gen.function_count,
-        p.table.size()];
+        @"%@ Game data inside: %zu files. Manifest functions: "
+         "%llu. Linked generated functions: %zu. Standalone "
+         @"native port -- no emulator, no ISO importer.",
+        why, data.files.size(),
+        (unsigned long long)gen.function_count, p.table.size()];
+    if (dylibProblem &&
+        ![dylibProblem isEqualToString:@"missing"])
+      p.stage = @"game code file couldn't load";
   } else if (stage == bkr::BootStage::kNoPrivateData) {
     p.detail = @"Inject GameData + Artwork + manifest into the IPA "
                 "on Windows (tools/inject_private.py), then "

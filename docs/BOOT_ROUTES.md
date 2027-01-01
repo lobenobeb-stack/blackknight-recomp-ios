@@ -52,11 +52,49 @@ acceptance by dyld, SideStore re-signing the injected dylib, and
 C++ ABI match with the Codemagic-built executable. Each failure is
 loud (compile/link log, placeholder stage), never a fake boot.
 
-Next step for Gabe: install LLVM for Windows (clang + ld64.lld),
-run the script with `--dry-run` first, then for real, re-inject,
-verify (`generated_dylib: true`, `artwork_icon: true`), SideStore,
-tap Play. Title/menu/first-level on iPhone is the proof; until
-then this route is unproven.
+m46 hardening after Gabe's first dry-run on his PC (LLVM already
+installed; adapter at `BlackKnightRecomp-upstream/generated/
+generated_adapter.cpp`): the script auto-located
+`generated/rene8p` -- which holds only the mapping table -- and
+failed "no ppc_recomp*.cpp". Real layout: TUs
+(`ppc_recomp.N.cpp`) + `ppc_regions.cpp` + adapter live in
+`generated/`; `rene8p/` is mapping/symbols only. Discovery is now
+recursive, prefers `generated/`, walks up from `rene8p`, accepts
+TU subfolders / PPC_GEN_FUNC-body variants, finds the adapter
+beside the TUs, discovers clang/ld64.lld (PATH or
+`C:\Program Files\LLVM\bin`) and libc++ headers (validated,
+`-nostdinc++` so MSVC STL never leaks in), and `--dry-run`
+validates paths/tools/headers/adapter-vs-manifest before
+compiling anything. Inject/verify gained `--require-dylib` plus
+a real Mach-O gate (arm64, MH_DYLIB, iOS platform, export
+present); without a dylib the injector warns loudly that Play
+will show "Can't boot yet". The bridge now names the exact
+dlopen gate in plain words (missing file / couldn't load +
+dlerror / doesn't match this game data) instead of one vague
+placeholder line.
+
+Real compile then failed at `ppc_context.h:19: 'cmath' file not
+found` -- Windows LLVM has no libc++ headers for the iOS target.
+Fix: freestanding shim headers in `runtime/upstream_shim/
+freestanding/` (cmath/cstdint/cstring/cstdlib/cstddef/
+type_traits/utility/... + layout-identical cpu headers,
+static_asserted), compiles always `-nostdinc++` with shims
+first, no libc++ needed or allowed across the boundary:
+dispatch registration forwards through the executable's exported
+`bkr_dispatch_register`, and `GuestBaseSlot` moved out of an
+inline static (the dylib would have seen nullptr) into the main
+executable. Synthetic generated TU + adapter compile proven
+locally with clang `-target arm64-apple-ios15.0 -nostdinc++`
+(arm64 Mach-O objects, test_tools).
+
+Next step for Gabe: push m46, Codemagic rebuild (bridge/launcher
+diagnostics + exported boundary helpers), then on his PC
+`python tools\build_generated_dylib.py --dry-run`, then for
+real (277 TUs), re-inject with
+`--require-dylib`, verify (`generated_dylib: true`,
+`generated_dylib_usable: true`, `artwork_icon: true`), delete
+the old app, SideStore, tap Play. Title/menu/first-level on
+iPhone is the proof; until then this route is unproven.
 
 ## (c) Private Mac route
 

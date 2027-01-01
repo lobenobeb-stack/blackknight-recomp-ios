@@ -1,0 +1,32 @@
+// Freestanding shim header (m46). Windows LLVM ships clang +
+// ld64.lld but no libc++ headers for the iOS target, so Gabe's
+// real dylib compile died at ppc_context.h: 'cmath' file not
+// found. These minimal headers let the generated TUs + adapter
+// compile with -nostdinc++ and NO libc++ at all. ABI safety:
+// only C types, C library functions (resolved from libSystem /
+// the main executable via dynamic_lookup at dlopen), compiler
+// builtins, and layout-identical structs (static_asserted) are
+// used -- no std::string/unordered_map or any libc++ type ever
+// crosses the dylib boundary. GPL-2.0-only, original.
+#pragma once
+
+#include <cstdint>
+namespace std {
+template <typename T> struct numeric_limits;
+template <> struct numeric_limits<uint32_t> {
+  static constexpr uint32_t max() { return 4294967295u; }
+  static constexpr uint32_t min() { return 0; }
+};
+template <> struct numeric_limits<int32_t> {
+  static constexpr int32_t max() { return 2147483647; }
+  static constexpr int32_t min() { return -2147483647 - 1; }
+};
+template <> struct numeric_limits<double> {
+  static constexpr double infinity() { return __builtin_inf(); }
+  static constexpr double quiet_NaN() { return __builtin_nan(""); }
+};
+template <> struct numeric_limits<float> {
+  static constexpr float infinity() { return __builtin_inff(); }
+  static constexpr float quiet_NaN() { return __builtin_nanf(""); }
+};
+}  // namespace std

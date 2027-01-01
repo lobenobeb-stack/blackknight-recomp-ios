@@ -20,6 +20,14 @@ import base64 as _b64
 JPEG = _b64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAC0ALQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooorzD9VCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA/9k=")
 ARM64_EXE = b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"x" * 64
+def make_dylib(platform=2, filetype=6, export=True):
+    # mach_header_64 + LC_BUILD_VERSION(platform) + export string.
+    hdr = b"\xcf\xfa\xed\xfe" + struct.pack(
+        "<IIIIIII", 0x0100000C, 0, filetype, 1, 24, 0, 0)
+    cmd = struct.pack("<IIIIII", 0x32, 24, platform, 0xF0000, 0xF0000, 0)
+    return hdr + cmd + (b"_bkr_generated_module_info\x00" if export
+                        else b"") + b"\x00" * 64
+ARM64_DYLIB = make_dylib()
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
     ipa = td / "in.ipa"
@@ -476,7 +484,7 @@ with tempfile.TemporaryDirectory() as td:
         if with_dylib:
             (priv / "Generated").mkdir()
             (priv / "Generated/BlackKnightGenerated.dylib").write_bytes(
-                ARM64_EXE)  # Mach-O arm64 header shape
+                ARM64_DYLIB)  # arm64 MH_DYLIB, iOS platform
         man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
                "function_count": 28819, "placeholder": False,
                "dol_sha256": hashlib.sha256(dol).hexdigest(),
@@ -509,11 +517,13 @@ with tempfile.TemporaryDirectory() as td:
     (gen / "ppc_recomp.0.cpp").write_text("// synthetic\n")
     (gen / "ppc_regions.cpp").write_text("// synthetic\n")
     adapter = td / "generated_adapter.cpp"
-    adapter.write_text("// synthetic\n")
+    adapter.write_text(
+        "// synthetic\nconst GeneratedModule& "
+        "GeneratedModuleInfo();\n")
     r = run("build_generated_dylib.py", "--generated-dir", str(gen),
             "--adapter", str(adapter),
             "--out", str(td / "BlackKnightGenerated.dylib"),
-            "--dry-run")
+            "--dry-run", "--allow-missing-tools")
     assert r.returncode == 0, r.stderr
     assert "arm64-apple-ios15.0" in r.stdout
     assert "dynamic_lookup" in r.stdout
@@ -523,6 +533,186 @@ with tempfile.TemporaryDirectory() as td:
     r = run("build_generated_dylib.py", "--generated-dir", str(gen),
             "--adapter", str(adapter),
             "--out", str(td / "BlackKnightGenerated.dylib"),
-            "--dry-run")
+            "--dry-run", "--allow-missing-tools")
     assert r.returncode != 0 and "ppc_regions" in r.stderr
 print("test_tools m45 icon/dylib ok")
+
+
+# --- m46: route-(b) hardening: auto-locate, dry-run validation,
+# require-dylib gates, Mach-O platform/filetype/export refusal ---
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    import plistlib as _pl
+    clean = td / "clean.ipa"
+    with zipfile.ZipFile(clean, "w") as z:
+        z.writestr("Payload/Test.app/Test", ARM64_EXE)
+        z.writestr("Payload/Test.app/Info.plist", _pl.dumps(
+            {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+             "CFBundleExecutable": "Test"}))
+        z.writestr("Payload/Test.app/AppIcon60x60@2x.png", MEDIEVAL_PNG)
+    def run(tool, *args, env=None):
+        import os as _os
+        e = dict(_os.environ); e.update(env or {})
+        return subprocess.run([sys.executable, str(root / tool), *args],
+                              capture_output=True, text=True, env=e)
+    # Gabe's Downloads layout, no explicit paths at all.
+    dl = td / "Downloads"
+    # Gabe's real layout: TUs + regions + adapter in generated/,
+    # rene8p/ holds only the mapping table (first dry-run failed
+    # auto-locating rene8p and finding no ppc_recomp*.cpp).
+    gen = dl / "BlackKnightRecomp-upstream/generated"
+    (gen / "rene8p").mkdir(parents=True)
+    (gen / "ppc_recomp.0.cpp").write_text("// synthetic\n")
+    (gen / "ppc_recomp.1.cpp").write_text("// synthetic\n")
+    (gen / "ppc_regions.cpp").write_text("// synthetic\n")
+    (gen / "rene8p/ppc_func_mapping.cpp").write_text("// mapping\n")
+    (gen / "rene8p/ppc_symbols.h").write_text("// symbols\n")
+    priv = dl / "BlackKnight-PrivateInject"
+    (priv / "GameData").mkdir(parents=True)
+    (priv / "Artwork").mkdir()
+    dol = b"SYNTHETIC-DOL"
+    (priv / "GameData/main.dol").write_bytes(dol)
+    (priv / "Artwork/background.jpg").write_bytes(JPEG)
+    man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
+           "function_count": 28819, "placeholder": False,
+           "dol_sha256": hashlib.sha256(dol).hexdigest(),
+           "generated_sha256": "b" * 64}
+    (priv / "manifest.json").write_text(json.dumps(man))
+    (gen / "generated_adapter.cpp").write_text(
+        'static const GeneratedModule mod{"RENE8P", 0x80006124u, '
+        '28819, false, &RegisterAll};\n'
+        'const GeneratedModule& GeneratedModuleInfo() { return mod; }\n')
+    env = {"BKR_DOWNLOADS": str(dl)}
+    r = run("build_generated_dylib.py", "--dry-run",
+            "--allow-missing-tools", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "generated" in r.stdout and "28819 functions" in r.stdout
+    assert "(2 TUs)" in r.stdout, r.stdout
+    # Explicitly pointing at rene8p walks up to generated/.
+    r = run("build_generated_dylib.py", "--dry-run",
+            "--allow-missing-tools",
+            "--generated-dir", str(gen / "rene8p"), env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "using parent" in r.stdout
+    assert "BlackKnight-PrivateInject" in r.stdout
+    assert "arm64-apple-ios15.0" in r.stdout
+    assert "-nostdinc++" in r.stdout and "freestanding" in r.stdout
+    assert "no libc++ needed" in r.stdout
+    # Stale adapter (wrong count) refuses in dry-run, plainly.
+    (gen / "generated_adapter.cpp").write_text(
+        'static const GeneratedModule mod{"RENE8P", 0x80006124u, '
+        '123, false, &RegisterAll};\n'
+        'const GeneratedModule& GeneratedModuleInfo() { return mod; }\n')
+    r = run("build_generated_dylib.py", "--dry-run",
+            "--allow-missing-tools", env=env)
+    assert r.returncode != 0 and "stale adapter" in r.stderr
+    (gen / "generated_adapter.cpp").write_text(
+        'static const GeneratedModule mod{"RENE8P", 0x80006124u, '
+        '28819, false, &RegisterAll};\n'
+        'const GeneratedModule& GeneratedModuleInfo() { return mod; }\n')
+    # Inject without dylib: warns loudly; --require-dylib refuses.
+    out = td / "out.ipa"
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out),
+            "--require-dylib")
+    assert r.returncode != 0 and "build_generated_dylib" in r.stderr
+    assert not out.exists()
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    assert "Can't boot yet" in r.stderr
+    assert "generated_dylib=NO" in r.stdout
+    r = run("verify_injection.py", "--ipa", str(out), "--json",
+            "--require-dylib")
+    assert r.returncode != 0
+    diag = json.loads(r.stdout)
+    assert diag["generated_dylib"] is False
+    assert diag["generated_dylib_usable"] is False
+    # Bad dylibs refused at inject: macOS platform, MH_EXECUTE,
+    # missing export. Good dylib passes require gates both sides.
+    (priv / "Generated").mkdir(exist_ok=True)
+    for name, blob, needle in (
+            ("macos", make_dylib(platform=1), "not iOS"),
+            ("exec", make_dylib(filetype=2), "MH_DYLIB"),
+            ("noexport", make_dylib(export=False), "export missing")):
+        (priv / "Generated/BlackKnightGenerated.dylib").write_bytes(blob)
+        bad = td / f"out-{name}.ipa"
+        r = run("inject_private.py", "--ipa", str(clean),
+                "--private-dir", str(priv), "--out", str(bad),
+                "--require-dylib")
+        assert r.returncode != 0 and needle in r.stderr, (name, r.stderr)
+        assert not bad.exists()
+    (priv / "Generated/BlackKnightGenerated.dylib").write_bytes(
+        ARM64_DYLIB)
+    out2 = td / "out2.ipa"
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out2),
+            "--require-dylib")
+    assert r.returncode == 0, r.stderr
+    assert "generated_dylib=yes" in r.stdout
+    r = run("verify_injection.py", "--ipa", str(out2), "--json",
+            "--require-dylib", "--expect-functions", "28819")
+    assert r.returncode == 0, r.stdout + r.stderr
+    diag = json.loads(r.stdout)
+    assert diag["generated_dylib_usable"] is True
+    assert diag["generated_dylib_bytes"] == len(ARM64_DYLIB)
+print("test_tools m46 dylib-route ok")
+
+# --- m46 freestanding shim compile proof (Gabe: 'cmath' not found
+# on Windows LLVM). If clang exists, a synthetic generated TU +
+# adapter must compile for arm64 iOS with -nostdinc++ and only
+# the shim headers -- no libc++ anywhere.
+import shutil as _sh
+_clang = _sh.which("clang++") or _sh.which("clang")
+if _clang:
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+        (td / "ppc_recomp.h").write_text(
+            '#pragma once\n#include "ppc_context.h"\n'
+            'namespace ppc { PPC_GEN_FUNC(fn_80006124); }\n')
+        (td / "ppc_recomp.0.cpp").write_text(
+            '#include "ppc_recomp.h"\nnamespace ppc {\n'
+            'PPC_GEN_FUNC(fn_80006124) { PPC_FUNC_PROLOGUE();\n'
+            '  ctx.r[3] = (uint32_t)std::trunc(1.5);\n'
+            '  ctx.f[1].f64 = std::sqrt(4.0) + std::ldexp(2.0, 3);\n'
+            '  std::memset(&ctx.r[4], 0, 4);\n'
+            '  st32(base, 0x80004000, ctx.r[3]); }\n'
+            '}  // namespace ppc\n')
+        (td / "generated_adapter.cpp").write_text(
+            '#include "cpu/generated_link.h"\n'
+            '#include "cpu/ppc_context_bridge.h"\n'
+            '#include "ppc_recomp.h"\nnamespace bkr {\n'
+            'bool RegisterPpcFunc(uint32_t, '
+            'void (*)(PPCContext&, uint8_t*));\nnamespace {\n'
+            'void Thunk(CpuContext& c) { '
+            'CallGeneratedCtxBase<PPCContext>'
+            '(&::ppc::fn_80006124, c); }\n'
+            'void RegisterAll(DispatchTable& t) {\n'
+            '  t.Register(0x80006124u, &Thunk);\n'
+            '  RegisterPpcFunc(0x80006124u, &::ppc::fn_80006124); }\n'
+            '}  // namespace\n'
+            'const DispatchTable& GeneratedDispatch() {\n'
+            '  static const DispatchTable table = [] {\n'
+            '    DispatchTable t; RegisterAll(t); return t; }();\n'
+            '  return table; }\n'
+            'const GeneratedModule& GeneratedModuleInfo() {\n'
+            '  static const GeneratedModule mod{"RENE8P", '
+            '0x80006124u, 1, false, &RegisterAll};\n'
+            '  return mod; }\n}  // namespace bkr\n')
+        repo = root.parent
+        for src in ("ppc_recomp.0.cpp", "generated_adapter.cpp"):
+            r = subprocess.run(
+                [_clang, "-x", "c++", "-target",
+                 "arm64-apple-ios15.0", "-std=gnu++17", "-O2",
+                 "-fno-exceptions", "-fno-rtti", "-nostdinc++",
+                 f"-I{repo}/runtime/upstream_shim/freestanding",
+                 f"-I{repo}/runtime/upstream_shim",
+                 f"-I{repo}/runtime", f"-I{td}",
+                 "-c", str(td / src), "-o", str(td / (src + ".o"))],
+                capture_output=True, text=True)
+            assert r.returncode == 0, (src, r.stderr)
+            head = (td / (src + ".o")).read_bytes()[:8]
+            assert head[:4] == b"\xcf\xfa\xed\xfe", src  # Mach-O 64
+    print("test_tools m46 freestanding compile ok")
+else:
+    print("test_tools m46 freestanding compile skipped (no clang)")
