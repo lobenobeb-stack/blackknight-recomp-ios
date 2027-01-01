@@ -236,6 +236,18 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
       g_retrace++;
       g_diag.retrace_clock_ticks++;
       if (g_clock_tick) g_clock_tick();
+      // m62: WPAD async/sampling callbacks starved while the
+      // guest blocked inside one generated call (RunFrame never
+      // returned to pump them, KPADReadCore may never be called
+      // before title). Pump per retrace from the guest clock,
+      // reentrancy-guarded; ctx is saved/restored by the pump.
+      static thread_local bool pumping = false;
+      if (!pumping && (ctx.msr & 0x8000u)) {
+        pumping = true;
+        bkr::PumpWpadCallbacks(ctx, base);
+        bkr::FireSamplingCallback(ctx, base);
+        pumping = false;
+      }
       if (ns - g_clock_last_ns > 250000000ull) {
         g_clock_last_ns = ns;  // long hitch: don't burst-catch-up
         break;

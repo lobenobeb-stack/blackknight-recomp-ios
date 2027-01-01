@@ -61,6 +61,61 @@ wn_disc_status wn_disc_fs_resolve(const wn_disc_fs *fs,
     return WN_DISC_OK;
 }
 
+/* Wii DVD path lookup is case-insensitive (guest library compares
+ * with tolower), but the extracted tree keeps disc case and iOS/
+ * Linux host filesystems may not fold case. Exact fopen first;
+ * on miss, walk components matching directory entries
+ * case-insensitively (ASCII) so /SOUND/TEST.BIN finds
+ * sound/test.bin. KartPad/WiiCompiled likewise build a
+ * case-insensitive FST index over the extracted DATA tree. */
+static int ascii_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'a' && ca <= 'z') ca = (char)(ca - 'a' + 'A');
+        if (cb >= 'a' && cb <= 'z') cb = (char)(cb - 'a' + 'A');
+        if (ca != cb) return 0;
+    }
+    return *a == *b;
+}
+#if !defined(_WIN32)
+static int resolve_case_insensitive(const wn_disc_fs *fs,
+                                    const char *guest_path,
+                                    char *out, size_t out_cap) {
+    const char *path = guest_path;
+    while (*path == '/') path++;
+    if (!*path || strlen(fs->root) + 1 >= out_cap) return 0;
+    memcpy(out, fs->root, strlen(fs->root) + 1);
+    const char *component = path;
+    for (;;) {
+        const char *slash = strchr(component, '/');
+        size_t clen = slash ? (size_t)(slash - component)
+                            : strlen(component);
+        if (clen == 0 || clen >= WN_DISC_FS_MAX_PATH) return 0;
+        char want[WN_DISC_FS_MAX_PATH];
+        memcpy(want, component, clen); want[clen] = '\0';
+        DIR *handle = opendir(out);
+        if (!handle) return 0;
+        struct dirent *entry; char found[WN_DISC_FS_MAX_PATH] = "";
+        while ((entry = readdir(handle)) != NULL) {
+            if (ascii_ieq(entry->d_name, want)) {
+                if (strlen(entry->d_name) < sizeof found)
+                    memcpy(found, entry->d_name,
+                           strlen(entry->d_name) + 1);
+                break;
+            }
+        }
+        closedir(handle);
+        if (!found[0]) return 0;
+        size_t olen = strlen(out), flen = strlen(found);
+        if (olen + 1 + flen + 1 > out_cap) return 0;
+        out[olen] = '/';
+        memcpy(out + olen + 1, found, flen + 1);
+        if (!slash) return 1;
+        component = slash + 1;
+    }
+}
+#endif
+
 static wn_disc_handle *get_handle(wn_disc_fs *fs, int handle) {
     if (!fs || handle < 0 || handle >= WN_DISC_FS_MAX_HANDLES) return NULL;
     wn_disc_handle *entry = &fs->handles[handle];
@@ -78,6 +133,11 @@ wn_disc_status wn_disc_fs_open(wn_disc_fs *fs, const char *guest_path,
         if (!fs->handles[i].in_use) { slot = i; break; }
     if (slot < 0) return WN_DISC_NO_HANDLES;
     FILE *file = fopen(host, "rb");
+#if !defined(_WIN32)
+    if (!file && resolve_case_insensitive(fs, guest_path, host,
+                                          sizeof(host)))
+        file = fopen(host, "rb");
+#endif
     if (!file) return WN_DISC_NOT_FOUND;
     if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return WN_DISC_IO_ERROR; }
     long size = ftell(file);
@@ -238,6 +298,21 @@ typedef struct {
 } fst_child;
 
 static int fst_child_cmp(const void *a, const void *b) {
+    /* Disc mastering sorts FST children case-insensitively,
+     * comparing as uppercase (Dolphin VolumeDirectory); plain
+     * strcmp puts '_' and lowercase in the wrong order vs the
+     * real disc. Tie-break exact for determinism. */
+    const char *x = ((const fst_child *)a)->name;
+    const char *y = ((const fst_child *)b)->name;
+    for (;;) {
+        char cx = *x, cy = *y;
+        if (cx >= 'a' && cx <= 'z') cx = (char)(cx - 'a' + 'A');
+        if (cy >= 'a' && cy <= 'z') cy = (char)(cy - 'a' + 'A');
+        if (cx != cy) return (unsigned char)cx < (unsigned char)cy
+                                 ? -1 : 1;
+        if (!cx) break;
+        x++; y++;
+    }
     return strcmp(((const fst_child *)a)->name,
                   ((const fst_child *)b)->name);
 }

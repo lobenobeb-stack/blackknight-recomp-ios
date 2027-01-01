@@ -270,11 +270,18 @@ extern "C" const char kBKRMedievalLauncherMarker[] =
 // ---- Play session (m28) -------------------------------------------
 namespace {
 struct PlayState {
-  std::unique_ptr<bkr::IVideoBackend> video;
-  std::unique_ptr<bkr::IAudioOut> audio;
+  // m62 teardown: guest runs on a background queue and may
+  // never return; stopPlay/attach must not free session/video/
+  // audio/table under it (UAF). Shared ownership: the guest
+  // block captures copies, PlayState dropping its refs only
+  // detaches; destruction waits for the guest block to finish.
+  std::shared_ptr<bkr::IVideoBackend> video;
+  std::shared_ptr<bkr::IAudioOut> audio;
   bkr::MergedInputSource input;
-  std::unique_ptr<bkr::RuntimeSession> session;
-  bkr::DispatchTable table;
+  std::shared_ptr<bkr::RuntimeSession> session;
+  std::shared_ptr<bkr::DispatchTable> table =
+      std::make_shared<bkr::DispatchTable>();
+  uint64_t generation = 0;
   NSInteger scale = 1;
   BOOL native60 = NO;
   BOOL widescreen = YES;
@@ -340,7 +347,8 @@ NSString* StageName(bkr::BootStage s) {
   // fibers/hook state into the next Play. Tear down first so
   // every Play is a clean boot attempt (DolphiniOS-style session
   // lifecycle: one emulation session, fully stopped before next).
-  if (p.session) p.session->Shutdown();
+  p.generation++;
+  if (p.session && !p.guest_in_flight.load()) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
   p.paused = NO; p.pacer = bkr::FramePacer{};
   // Private manifest + GameData scan (injected locally, never imported).
@@ -435,8 +443,9 @@ NSString* StageName(bkr::BootStage s) {
   }
   if (dylibMod && !dylibMod->placeholder) modPtr = dylibMod;
   const bkr::GeneratedModule& mod = *modPtr;
-  p.table = bkr::DispatchTable();
-  bkr::BuildDispatch(mod, p.table);
+  p.generation++;
+  p.table = std::make_shared<bkr::DispatchTable>();
+  bkr::BuildDispatch(mod, *p.table);
   p.video.reset(bkr::CreateMetalRenderer());
   p.audio.reset(bkr::CreateIosAudioOut());
   if (p.audio) { p.audio->SetVolume(p.volume);
@@ -465,8 +474,16 @@ NSString* StageName(bkr::BootStage s) {
   if (![NSFileManager.defaultManager fileExistsAtPath:filesRoot
                                          isDirectory:&isDir] || !isDir)
     filesRoot = gd;
+  // m62 honest loading state: real counts only (files/functions
+  // actually present); shader warm-up happens in renderer Init
+  // inside Start and is reported from FrameStats afterwards.
+  p.stage = @"loading shaders";
+  p.detail = [NSString stringWithFormat:
+      @"Loading: %zu game files, %zu generated functions. "
+       "Compiling Metal pipelines...", data.files.size(),
+      p.table->size()];
   bkr::BootStage stage = p.session->Start(
-      data, gen, mod, p.table, (__bridge void*)layer,
+      data, gen, mod, *p.table, (__bridge void*)layer,
       (const uint8_t*)dol.bytes, dol.length,
       filesRoot.UTF8String ?: "");
   p.running = stage == bkr::BootStage::kReadyToBoot;
@@ -496,7 +513,7 @@ NSString* StageName(bkr::BootStage s) {
          "%llu. Linked generated functions: %zu. Standalone "
          @"native port -- no emulator, no ISO importer.",
         why, data.files.size(),
-        (unsigned long long)gen.function_count, p.table.size()];
+        (unsigned long long)gen.function_count, p.table->size()];
     if (dylibProblem &&
         ![dylibProblem isEqualToString:@"missing"])
       p.stage = @"game code file couldn't load";
@@ -527,7 +544,7 @@ NSString* StageName(bkr::BootStage s) {
         @"Guest running: entry 0x%08x, %zu generated functions, "
          "DOL %u text + %u data sections, %llu bytes loaded, "
          "BSS %llu bytes.",
-        st.entry_pc, p.table.size(), st.dol_text_sections,
+        st.entry_pc, p.table->size(), st.dol_text_sections,
         st.dol_data_sections, (unsigned long long)st.dol_bytes_loaded,
         (unsigned long long)st.dol_bss_bytes];
   } else {
@@ -567,8 +584,15 @@ NSString* StageName(bkr::BootStage s) {
   p.guest_in_flight.store(true);
   static dispatch_queue_t guestQ = dispatch_queue_create(
       "com.gabe.blackknight.guest", DISPATCH_QUEUE_SERIAL);
+  auto session = p.session; auto video = p.video;
+  auto audio = p.audio; auto table = p.table;
+  uint64_t gen = p.generation;
   dispatch_async(guestQ, ^{
-    for (uint32_t i = 0; i < due; i++) p.session->RunFrame();
+    (void)video; (void)audio; (void)table;  // keep alive (m62)
+    for (uint32_t i = 0; i < due; i++) {
+      if (gen != Play().generation) break;
+      session->RunFrame();
+    }
     p.guest_in_flight.store(false);
   });
   BOOL covered = YES;
@@ -630,7 +654,8 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (void)stopPlay {
   PlayState& p = Play();
-  if (p.session) p.session->Shutdown();
+  p.generation++;
+  if (p.session && !p.guest_in_flight.load()) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
   p.running = NO; p.paused = NO;
   p.pacer = bkr::FramePacer{};

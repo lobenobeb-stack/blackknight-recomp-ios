@@ -13,6 +13,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
+#include <dispatch/dispatch.h>
 #include "metal_renderer.h"
 #include "fifo_decoder.h"
 #include "metal_mvp.h"
@@ -95,9 +96,12 @@ class MetalRenderer final : public IVideoBackend {
       d.storageMode = MTLStorageModePrivate;
       depth_tex_ = [device_ newTextureWithDescriptor:d];
     }
-    efb_needs_clear_ = true; xfb_valid_ = false;
-    return vertex_buf_ && index_buf_ && white_tex_ && sampler_ &&
-           efb_tex_ && xfb_tex_ && depth_tex_;
+    efb_needs_clear_ = true; xfb_valid_ = false; xfb_dirty_ = true;
+    if (!vertex_buf_ || !index_buf_ || !white_tex_ || !sampler_ ||
+        !efb_tex_ || !xfb_tex_ || !depth_tex_) return false;
+    if (!in_flight_) in_flight_ = dispatch_semaphore_create(3);
+    WarmUpPipelines();  // loading-screen shader warm-up (real)
+    return true;
   }
 
   // Milestone 12: execute PlanUploadExecution as real MTLTexture
@@ -162,6 +166,11 @@ class MetalRenderer final : public IVideoBackend {
     return true;
   }
 
+  uint64_t WarmUpPipelines() override {
+    if (!device_ || present_pipeline_) return stats_.warmup_pipelines;
+    if (PresentPipeline()) stats_.warmup_pipelines++;
+    return stats_.warmup_pipelines;
+  }
   void BeginFrame() override {
     // m35 fix: pending draws persist until EFB copy/present.
     // Clearing here dropped every other frame's draws under
@@ -197,7 +206,14 @@ class MetalRenderer final : public IVideoBackend {
       stats_.efb_copy_rejected++;
       return false;
     }
+    if (in_flight_) dispatch_semaphore_wait(in_flight_, DISPATCH_TIME_FOREVER);
     id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+    if (in_flight_) {
+      dispatch_semaphore_t sem = in_flight_;
+      [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+        dispatch_semaphore_signal(sem);
+      }];
+    }
     EncodePendingToEfb(cb);
     // Copy EFB rect -> XFB texture (scaled EFB sampled down to
     // guest-size XFB; partial rects preserve the rest of XFB).
@@ -222,7 +238,7 @@ class MetalRenderer final : public IVideoBackend {
                                   0, 1});
     [enc endEncoding];
     [cb commit];
-    xfb_valid_ = true;
+    xfb_valid_ = true; xfb_dirty_ = true;
     stats_.efb_copies++;
     stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
     if (req.clear_enable) {
@@ -239,9 +255,26 @@ class MetalRenderer final : public IVideoBackend {
   void PresentXFB() override {
     if (!queue_ || !layer_) return;
     PresentKind kind = DecidePresent(xfb_valid_, pending_.size());
+    // m62 present gating: re-presenting an unchanged XFB only
+    // stalls on nextDrawable; VI scanout of the same frame is
+    // already on screen. New copy/pending draws re-dirty it.
+    if (kind == PresentKind::kXfb && !xfb_dirty_) {
+      stats_.present_gated++;
+      return;
+    }
+    if (in_flight_) dispatch_semaphore_wait(in_flight_, DISPATCH_TIME_FOREVER);
     id<CAMetalDrawable> drawable = [layer_ nextDrawable];
-    if (!drawable) return;
+    if (!drawable) {
+      if (in_flight_) dispatch_semaphore_signal(in_flight_);
+      return;
+    }
     id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+    if (in_flight_) {
+      dispatch_semaphore_t sem = in_flight_;
+      [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+        dispatch_semaphore_signal(sem);
+      }];
+    }
     if (kind == PresentKind::kFifoFallback) {
       // FIFO draws queued, no BP copy seen: encode to EFB and
       // present it (counted) instead of black-screening boot.
@@ -276,6 +309,7 @@ class MetalRenderer final : public IVideoBackend {
     [enc endEncoding];
     [cb presentDrawable:drawable];
     [cb commit];
+    xfb_dirty_ = false;
     stats_.frames_presented++;
     stats_.pending_draws = pending_.size();
   }
@@ -590,6 +624,8 @@ fragment float4 bkr_present_fragment(
   id<MTLRenderPipelineState> present_pipeline_ = nil;
   uint32_t efb_w_ = 640, efb_h_ = 480, xfb_w_ = 640, xfb_h_ = 480;
   bool efb_needs_clear_ = true, xfb_valid_ = false;
+  bool xfb_dirty_ = true;
+  dispatch_semaphore_t in_flight_ = nil;  // max 3 CBs in flight
   MTLClearColor efb_clear_ = MTLClearColorMake(0, 0, 0, 1);
   CAMetalLayer* layer_ = nil;
 };

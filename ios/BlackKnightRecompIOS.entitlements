@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- NX-native pattern (seedds/nxnative, NX2Apple; Gabe's
+	     NXFusion): ask iOS for the higher per-process memory
+	     limit so texture/pipeline caches + guest arena do not
+	     jetsam in busy scenes. No JIT entitlement: this is a
+	     standalone AOT native port. The unsigned CI build
+	     embeds this in an ad-hoc placeholder signature so the
+	     sideloader can read and preserve it; whether iOS
+	     grants it depends on the App ID (see
+	     docs/NX_PATTERNS.md). App must still work without. -->
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+</dict>
+</plist>

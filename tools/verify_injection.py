@@ -17,7 +17,7 @@ manifest.json against the embedded PrivateManifest.json, and
 --expect-functions pins the count (28819 for Gabe's USA build).
 --json emits machine-readable diagnostics for the boot checklist.
 """
-import argparse, hashlib, json, pathlib, plistlib, struct, sys, zipfile
+import argparse, hashlib, json, pathlib, plistlib, struct, sys, unicodedata, zipfile
 
 # --- m46: generated-dylib Mach-O gate (keep in sync: inject+verify) ---
 # The dlopen route only boots if the injected file is a real arm64
@@ -158,8 +158,28 @@ def main():
             with z:
                 names = z.namelist()
                 diag["entries"] = len(names)
+                # NX pattern: no single zip entry >= 2 GiB
+                # (AltServer/sideloader extraction limit; NX
+                # ports split RomFS/shaders for this). Our
+                # GameData stays per-file, dylib ~198 MB.
+                diag["largest_entry_bytes"] = max(
+                    (z.getinfo(n).file_size for n in names),
+                    default=0)
+                if diag["largest_entry_bytes"] >= 2 * 1024**3:
+                    diag["warnings"].append(
+                        "zip entry >= 2 GiB: sideloader "
+                        "extraction may time out/fail")
                 if len(names) != len(set(names)):
                     err("duplicate zip entries in IPA")
+                # APFS folds case/normalisation at SideStore
+                # extraction: Foo.bin + foo.bin in one bundle
+                # means one game file silently overwrites the
+                # other on the phone.
+                folded = [unicodedata.normalize("NFC", n).casefold()
+                          for n in names]
+                if len(folded) != len(set(folded)):
+                    err("case-colliding zip entries in IPA "
+                        "(iPhone extraction would drop one)")
                 for n in names:
                     parts = n.split("/")
                     if n.startswith("/") or ".." in parts:
@@ -347,6 +367,20 @@ def main():
                         else:
                             diag["executable_bytes"] = z.getinfo(
                                 prefix + exe).file_size
+                            # NX pattern: increased-memory
+                            # entitlement rides in the ad-hoc
+                            # placeholder signature; its key
+                            # string is in the executable.
+                            diag["increased_memory_limit"] = \
+                                b"increased-memory-limit" in \
+                                z.read(prefix + exe)
+                            if not diag["increased_memory_limit"]:
+                                diag["warnings"].append(
+                                    "no increased-memory-limit "
+                                    "entitlement in executable "
+                                    "(older shell; Codemagic "
+                                    "rebuild adds it, jetsam "
+                                    "headroom stays default)")
                             head = z.read(prefix + exe)[:8]
                             # Mach-O 64 arm64: magic + CPU_TYPE_ARM64
                             # (0x0100000C, little-endian). Fat binary

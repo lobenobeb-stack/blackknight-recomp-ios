@@ -76,7 +76,7 @@ struct Hollywood {
     pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
     ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
-    ai_sample_count_ = 0;
+    ai_sample_count_ = 0; ai_acc_ = 0;
     cp_idle_ = false;
     // ARAM contents survive a session restart like hardware RAM
     // would across a guest reboot only if re-uploaded; clear it so
@@ -226,20 +226,25 @@ struct Hollywood {
       dsp_mail_out_ = merged;
       stats.generic_regs++;  // DSP ucode handshake is a stated gate
     } else if (block == 0x005000 && off == 0x08) {
-      // DSP control (lo16 at +0x0A): interrupt bits clear on write.
+      // DSPCR lo16 (WiiBrew Hardware/DSP): AIDINT bit3, ARINT
+      // bit5, DSPINT bit7 are write-1-to-clear; masks bit4/6/8.
+      // m62: old mask 0x3A cleared mask bits and never DSPINT,
+      // so the DSP PI line could never ack (IRQ storm / AX wait).
       uint32_t ctrl = merged & 0xFFFFu;
-      uint32_t clear = ctrl & 0x003Au;  // PIINT/AIINT/ARINT/DSPINT
-      regs_[key] = merged & ~clear;
-      if (clear & 0x0002u) pi_.SetLevel(kPiDsp, false);
-      UpdateIrq();
+      uint32_t clear = ctrl & 0x00A8u;
+      regs_[key] = (merged & ~0x00A8u) | (old_reg & 0x00A8u & ~clear);
+      RefreshLevels();
     } else if (block == 0x005000 && off == 0x28 && (mask & 0x80000000u)) {
       ArDma(merged);
     } else if (block == 0x005000 && off == 0x34 && (merged & 0x8000u)) {
       DspDma(merged);
     } else if (block == 0x006000 && off == 0xC00) {
-      // AICR AIINT (bit3) is write-1-to-clear (m46, same latch
-      // bug as DISR); PSTAT/mask bits store as written.
-      if (merged & 0x8u) regs_[key] = merged & ~0x8u;
+      // AICR (WiiBrew Hardware/Audio Interface): PSTAT bit0,
+      // AIINTMSK bit2, AIINT bit3 W1C, AIINTVLD bit4, SCRESET
+      // bit5 resets AISCNT, RATE bit6 (1=32k, 0=48k).
+      if (merged & 0x20u) { ai_sample_count_ = 0; ai_acc_ = 0; }
+      regs_[key] = (merged & ~0x28u) |
+                   (old_reg & 0x08u & ~merged);
       RefreshLevels();
     }
     return true;
@@ -251,14 +256,20 @@ struct Hollywood {
       uint32_t r = Reg(0x002000 + off);
       if (r & (1u << 28)) regs_[0x002000 + off] = r | 0x80000000u;
     }
-    // AI sample counter: 32000 samples/s at 60 fields/s.
-    uint32_t prev = ai_sample_count_;
-    ai_sample_count_ += 32000 / 60;
-    uint32_t aiit = Reg(0x006C0C);
+    // AI sample counter only runs while PSTAT (WiiBrew: PSTAT
+    // controls the AIS clock); rate follows RATE bit. Rational
+    // accumulator: 32000/60 truncated drifted 20 samples/s.
     uint32_t aicr = Reg(0x006C00);
-    if ((aicr & 0x4u) && aiit && prev < aiit &&
-        ai_sample_count_ >= aiit) {
-      regs_[0x006C00] = aicr | 0x8u;  // AI interrupt status
+    if (aicr & 0x1u) {
+      uint32_t prev = ai_sample_count_;
+      ai_acc_ += (aicr & 0x40u) ? 32000u : 48000u;
+      ai_sample_count_ += ai_acc_ / 60;
+      ai_acc_ %= 60;
+      uint32_t aiit = Reg(0x006C0C);
+      bool crossed = aiit && prev < aiit &&
+                     ai_sample_count_ >= aiit;
+      if (crossed && !(aicr & 0x10u))  // AIINTVLD holds status
+        regs_[0x006C00] = aicr | 0x8u;
     }
     // m46: VI line asserts only when an enabled DIx actually
     // latched status; asserting it every field latched it
@@ -335,7 +346,12 @@ struct Hollywood {
     pi_.SetLevel(kPiIpc, ((ipc_ctrl_ & 0x04u) && (ipc_ctrl_ & 0x10u)) ||
                          ((ipc_ctrl_ & 0x02u) && (ipc_ctrl_ & 0x20u)));
     uint32_t aicr = Reg(0x006C00);
-    pi_.SetLevel(kPiAi, (aicr & 0x8u) != 0);
+    pi_.SetLevel(kPiAi, (aicr & 0x8u) && (aicr & 0x4u));
+    uint32_t dspcr = Reg(0x005008) & 0xFFFFu;
+    pi_.SetLevel(kPiDsp,
+        ((dspcr & 0x0008u) && (dspcr & 0x0010u)) ||  // AIDINT
+        ((dspcr & 0x0020u) && (dspcr & 0x0040u)) ||  // ARINT
+        ((dspcr & 0x0080u) && (dspcr & 0x0100u)));   // DSPINT
     if (!pe_token_status_) pi_.SetLevel(kPiPeToken, false);
     if (!pe_finish_status_) pi_.SetLevel(kPiPeFinish, false);
     bool vi = false;
@@ -387,6 +403,8 @@ struct Hollywood {
       stats.dsp_dma_blocks++; stats.dsp_dma_bytes += len;
     }
     regs_[0x005034] = ctrl & ~0x8000u;
+    regs_[0x005008] |= 0x0008u;  // AIDINT: AI DMA block done
+    RefreshLevels();
   }
   // ARAM DMA: MMADDR 0x5020, ARADDR 0x5024, LEN 0x5028 (bit31:
   // 1 = ARAM->guest, 0 = guest->ARAM; low bits byte length).
@@ -409,11 +427,12 @@ struct Hollywood {
     if (ok) {
       stats.ar_dma_transfers++;
       stats.ar_dma_bytes += len;
-      pi_.SetLevel(kPiDsp, true);
+      regs_[0x005008] |= 0x0020u;  // ARINT
+      RefreshLevels();
     } else {
       stats.ar_dma_errors++;
     }
-    UpdateIrq();
+    RefreshLevels();
   }
   std::unordered_map<uint32_t, uint32_t> regs_;
   InterruptController pi_;
@@ -423,6 +442,7 @@ struct Hollywood {
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
   uint32_t ai_sample_count_ = 0;
+  uint32_t ai_acc_ = 0;
   bool cp_idle_ = false;
   std::vector<uint8_t> aram_;
 };

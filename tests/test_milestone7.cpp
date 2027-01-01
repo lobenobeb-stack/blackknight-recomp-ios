@@ -41,6 +41,19 @@ int main() {
   assert(wn_disc_fs_read(&fs,handle,buf,8,&got)==WN_DISC_OK && got==8);
   assert(memcmp(buf,data,8)==0); assert(wn_disc_fs_close(&fs,handle)==WN_DISC_OK);
   assert(wn_disc_fs_count_files(root)==1);
+  // Wii DVD lookup is case-insensitive; host tree keeps disc
+  // case. Guest asking another case must still open the file
+  // (iOS/Linux filesystems may not fold case for us).
+  int h2=-1; assert(wn_disc_fs_open(&fs,"/SOUND/TEST.BIN",&h2)==WN_DISC_OK);
+  assert(wn_disc_fs_close(&fs,h2)==WN_DISC_OK);
+  int h3=-1; assert(wn_disc_fs_open(&fs,"/sound/nope.bin",&h3)==WN_DISC_NOT_FOUND);
+  // FST mastering order: case-insensitive uppercase compare,
+  // so a.bin sorts before _.bin (plain strcmp reverses them).
+  for (const char* n : {"a.bin", "_.bin"}) {
+    std::string fp2 = std::string(root)+"/"+n;
+    FILE* f2=fopen(fp2.c_str(),"wb"); assert(f2);
+    assert(fwrite(data,1,8,f2)==8); fclose(f2);
+  }
   assert(wn_disc_fs_build_fst(&fs)==WN_DISC_OK);
   size_t fst_size=0; uint32_t entries=0;
   assert(wn_disc_fs_fst(&fs,&fst_size,&entries) && fst_size>0 && entries>=2);
@@ -48,7 +61,22 @@ int main() {
   assert(wn_disc_fs_read_at_offset(&fs,WN_DISC_FST_FIRST_OFFSET,vbuf,8)==WN_DISC_OK);
   assert(memcmp(vbuf,data,8)==0);
   assert(wn_disc_fs_read_at_offset(&fs,0x7fffffff,vbuf,8)==WN_DISC_NOT_FOUND);
+  const uint8_t* fst = wn_disc_fs_fst(&fs,&fst_size,&entries);
+  // String table is NUL-separated names; search bounded.
+  auto find_name = [&](const char* name) -> const char* {
+    size_t nl = strlen(name);
+    for (size_t i = entries*12; i + nl < fst_size; i++)
+      if (memcmp(fst + i, name, nl) == 0 && fst[i+nl] == 0)
+        return (const char*)fst + i;
+    return nullptr;
+  };
+  const char* pa = find_name("a.bin");
+  const char* pu = find_name("_.bin");
+  assert(pa && pu && pa < pu);
   wn_disc_fs_free(&fs);
-  remove(f.c_str()); rmdir(sub.c_str()); rmdir(root);
+  remove(f.c_str());
+  remove((std::string(root)+"/a.bin").c_str());
+  remove((std::string(root)+"/_.bin").c_str());
+  rmdir(sub.c_str()); rmdir(root);
   puts("milestone7 ok"); return 0;
 }

@@ -39,6 +39,8 @@ struct FrameStats {
   uint64_t fallback_presents = 0; // FIFO draws, no copy seen yet
   uint32_t last_xfb_w = 0, last_xfb_h = 0;
   uint64_t pending_draws = 0;     // queued, not yet encoded to EFB
+  uint64_t warmup_pipelines = 0;  // m62 real precompiled pipelines
+  uint64_t present_gated = 0;     // unchanged-XFB presents skipped
 };
 
 class IVideoBackend {
@@ -66,6 +68,11 @@ class IVideoBackend {
   // Default: unsupported (host stub counts via stats override).
   virtual bool CopyEfbToXfb(const EfbCopyRequest&) { return false; }
   virtual void PresentXFB() = 0;  // VI-paced present of XFB/blank
+  // m62 shader warm-up: compile pipelines that are certain to be
+  // needed (present/copy quad) during loading, return real count
+  // compiled. GX TEV variants compile on first use and are
+  // counted in pipeline_compiles -- never fake progress.
+  virtual uint64_t WarmUpPipelines() { return 0; }
   virtual void Shutdown() = 0;
   virtual FrameStats stats() const = 0;
 };

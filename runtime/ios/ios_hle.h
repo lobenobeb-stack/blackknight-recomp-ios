@@ -252,20 +252,49 @@ class IosHle {
           mem->write_bytes(out,b.data(),32); }
         return 1;
       case 0x88:  // GetCoverStatus: cover closed, disc present
-        if (out && out_len >= 4) mem->st32(out, 0x2);
+        // WiiBrew /dev/di: out<4 -> 0x20 security error;
+        // result 2 = disc inserted (DICVR bit1 clear).
+        if (!out || out_len < 4) return 0x20;
+        mem->st32(out, 0x2);
         return 1;
+      case 0x79:  // DVDLowWaitForCoverClose: disc already in,
+        return 0x4;  // cover closed (WiiBrew: returns 0x4)
+      case 0x7A:  // DVDLowGetCoverReg: DICVR, closed, no int
+        if (!out || out_len < 4) return 0x20;
+        mem->st32(out, 0);
+        return 1;
+      case 0x8B:  // OpenPartition via plain ioctl: real IOS
+        return 0x20;  // refuses; SDK uses ioctlv (below)
       case 0x8A: case 0x8C: case 0xAB: case 0xD2: case 0xDD:
         return 1;  // Reset/ClosePartition/Seek/StopLaser/SetMaxRot
+      case 0xDA: {  // DVDLowReadDiskBca: 0x40 bytes of BCA
+        // NSMBW-class hang: game waits for the BCA DI
+        // completion; an unknown-command error (or no reply)
+        // stalls boot forever. Extracted GameData carries no
+        // BCA marks, so the virtual disc reports a zeroed
+        // 64-byte BCA (WiiBrew: zeros/dummy BCA is accepted,
+        // drive ignores BCA for boot) and completes
+        // synchronously through the IPC reply. Black Knight
+        // (Mar 2009) predates NSMBW's BCA anti-piracy check
+        // (Nov 2009, first to use it), but the SDK path must
+        // never hang if called.
+        if (!out || out_len < 0x40) return 0x80;
+        std::vector<uint8_t> bca(0x40, 0);
+        mem->write_bytes(out, bca.data(), 0x40);
+        return 1;
+      }
+      case 0xDB:  // RequestCoverStatus (cIOS/libogc numbering)
+        if (!out || out_len < 4) return 0x20;
+        mem->st32(out, 0x2);
+        return 1;
       case 0xE0:  // RequestError: no error
         if (out && out_len >= 4) mem->st32(out, 0);
         return 1;
-      case 0x74:  // DVDLowGetCoverStatus
-      case 0x7A:  // DVDLowGetStatusRegister
-      case 0x7B:  // DVDLowGetCoverRegister
+      case 0x74:  // legacy cover status alias
+      case 0x7B:  // DVDLowGetCoverRegister alias
       case 0x7F:  // DVDLowRequestError: 0 = no error
         if (out && out_len >= 4) mem->st32(out, 0);
         return kFsOk;
-      case 0x79:  // DVDLowOpenPartition (virtual disc: already open)
       case 0x76:  // DVDLowClosePartition
       case 0x75:  // DVDLowReset
       case 0x72:  // DVDLowSeek
@@ -523,6 +552,21 @@ class IosHle {
       if (out[0].addr) mem->st32(out[0].addr, (uint32_t)clusters);
       if (out[1].addr) mem->st32(out[1].addr, (uint32_t)inodes);
       return kFsOk;
+    }
+    if (fd->kind == Fd::kDi &&
+        (cmd == 0x8B || cmd == 0x93 || cmd == 0x94)) {
+      // DVDLowOpenPartition[/WithTmdAndTicket[View]] (WiiBrew
+      // /dev/di): virtual disc partition is already open over
+      // extracted GameData (no ISO, no importer); ES verify
+      // error output (last out vector) must be written even
+      // when 0, else guest waits/reads garbage. TMD buffer is
+      // left as guest supplied it -- extracted data carries
+      // no TMD and inventing one would be fake.
+      stats.di_ioctls++;
+      if (in.empty() || in[0].len < 0x20) return 0x80;
+      if (!out.empty() && out.back().addr && out.back().len >= 4)
+        mem->st32(out.back().addr, 0);
+      return 1;
     }
     // Fall back to plain ioctl shape for single-vector forms.
     uint32_t in_addr = in.empty() ? 0 : in[0].addr;

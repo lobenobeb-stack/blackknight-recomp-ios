@@ -301,11 +301,12 @@ for host_mm in ("runtime/gx/metal_renderer.mm",
     chk("AVAudioSession" not in (root / host_mm).read_text()
         and "UIKit" not in (root / host_mm).read_text(),
         f"{host_mm}: iOS-only API in macOS host build")
-# No triangle/JIT/importer/entitlements anywhere in app shell+spec.
+# No triangle/JIT/importer anywhere in app shell+spec. The one
+# allowed entitlement is increased-memory-limit (NX pattern);
+# get-task-allow (JIT/debugger) stays banned.
 shell = launcher + touch + game_view + yml + str(plist)
 for banned in ("drawPrimitives(type: .triangle", "MetalSpikeView",
-               "fileImporter", "documentPicker", "get-task-allow",
-               "CODE_SIGN_ENTITLEMENTS"):
+               "fileImporter", "documentPicker", "get-task-allow"):
     chk(banned not in shell, f"forbidden in app shell/spec: {banned}")
 # No private files anywhere in the repo tree (build dirs excluded).
 for p in root.rglob("*"):
@@ -552,3 +553,14 @@ chk("exported_symbols_list" in (root / "ios/project.yml").read_text(),
 for ci in ("codemagic.yaml", ".github/workflows/ios.yml"):
     chk("exported symbol" in (root / ci).read_text(),
         f"m48 {ci} nm export check missing")
+# NX pattern: increased-memory entitlement + placeholder sign.
+ent = (root / "ios/BlackKnightRecompIOS.entitlements").read_text()
+chk("com.apple.developer.kernel.increased-memory-limit" in ent
+    and "get-task-allow" not in ent,
+    "entitlements must ask increased-memory-limit only (no JIT)")
+chk("CODE_SIGN_ENTITLEMENTS" in yml,
+    "project.yml CODE_SIGN_ENTITLEMENTS missing")
+for ci in ("codemagic.yaml", ".github/workflows/ios.yml"):
+    chk("codesign --force --sign - --entitlements" in
+        (root / ci).read_text(),
+        f"{ci} placeholder ad-hoc entitlement sign missing")

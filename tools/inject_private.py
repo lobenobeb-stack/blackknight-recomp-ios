@@ -22,7 +22,7 @@ files must be PNG. Artwork is private/local, never committed. Output is written 
 a temp file and renamed only after self-verification, so a failed
 run never leaves a corrupt IPA blocking the retry.
 """
-import argparse, hashlib, json, os, pathlib, plistlib, sys, zipfile
+import argparse, hashlib, json, os, pathlib, plistlib, sys, unicodedata, zipfile
 
 # --- m46: generated-dylib Mach-O gate (keep in sync: inject+verify) ---
 # The dlopen route only boots if the injected file is a real arm64
@@ -148,7 +148,19 @@ def main():
     ipa, priv, out = map(pathlib.Path, (a.ipa, a.private_dir, a.out))
     if out.exists(): return fail("output exists; refusing to overwrite")
     if not ipa.is_file(): return fail("IPA not found")
-    dol = priv / "GameData" / "main.dol"
+    # Case-insensitive private-dir lookup (Windows extraction
+    # case varies); bundle names are canonicalised below to the
+    # exact paths the phone opens.
+    def find_child(parent, name):
+        exact = parent / name
+        if exact.exists():
+            return exact
+        if parent.is_dir():
+            for q in parent.iterdir():
+                if q.name.lower() == name.lower():
+                    return q
+        return exact
+    dol = find_child(find_child(priv, "GameData"), "main.dol")
     man_p = priv / "manifest.json"
     if not dol.is_file(): return fail("GameData/main.dol missing")
     if not man_p.is_file(): return fail("manifest.json missing")
@@ -170,11 +182,26 @@ def main():
     if man.get("dol_sha256") != digest:
         return fail("dol_sha256 mismatch: manifest does not match main.dol")
     files = []  # (source path, bundle-relative name)
+    empty_dirs = []  # GameData dirs with no files (FST dir entries)
     priv_resolved = priv.resolve()
     for sub in ("GameData", "Artwork", "Generated"):
-        root = priv / sub
+        root = find_child(priv, sub)
         if root.is_dir():
             for p in sorted(root.rglob("*")):
+                if sub == "GameData" and p.is_dir() and \
+                        not p.is_symlink() and \
+                        not any(q.is_file() for q in p.rglob("*")):
+                    # Preserve empty disc directories: zip file
+                    # entries alone would drop them, and the
+                    # synthesized FST would lack the dir entry
+                    # the guest DVD library may look up.
+                    rel_dir = p.relative_to(priv).as_posix()
+                    parts = rel_dir.split("/")
+                    parts[0] = "GameData"
+                    if len(parts) > 1 and parts[1].lower() == "files":
+                        parts[1] = "files"
+                    empty_dirs.append("/".join(parts) + "/")
+                    continue
                 if p.is_symlink() or not p.is_file():
                     if p.is_symlink():
                         return fail(f"symlink in private dir: {p.name}")
@@ -182,6 +209,25 @@ def main():
                 if priv_resolved not in p.resolve().parents:
                     return fail(f"private file escapes private dir: {p.name}")
                 rel = p.relative_to(priv).as_posix()
+                # Canonicalise the names the phone looks up
+                # exactly: Windows is case-insensitive, so
+                # gamedata/MAIN.DOL or GameData/Files/ would
+                # inject fine here but miss on iOS, whose
+                # bundle lookup is by exact path. Disc-file
+                # names below files/ keep disc case (guest
+                # lookup is case-insensitive; disc_fs folds).
+                _parts = rel.split("/")
+                _parts[0] = {"gamedata": "GameData",
+                             "artwork": "Artwork",
+                             "generated": "Generated"}.get(
+                                 _parts[0].lower(), _parts[0])
+                if _parts[0] == "GameData" and len(_parts) > 1:
+                    if len(_parts) == 2 and \
+                            _parts[1].lower() == "main.dol":
+                        _parts[1] = "main.dol"
+                    elif _parts[1].lower() == "files":
+                        _parts[1] = "files"
+                rel = "/".join(_parts)
                 if ".." in rel.split("/"): return fail(f"unsafe path {rel}")
                 if rel.lower().endswith((".iso", ".wbfs", ".rvz", ".wia",
                                           ".gcm", ".ciso")):
@@ -235,6 +281,14 @@ def main():
     bundle_names = [rel for _p, rel in files]
     if len(bundle_names) != len(set(bundle_names)):
         return fail("duplicate bundle names after artwork canonicalisation")
+    # APFS/SideStore extraction folds case (and Unicode
+    # normalisation): GameData/files/Foo.bin + foo.bin would
+    # collide on the phone and one file would silently win.
+    folded = [unicodedata.normalize("NFC", n).casefold()
+              for n in bundle_names + empty_dirs]
+    if len(folded) != len(set(folded)):
+        return fail("bundle names collide case-insensitively "
+                    "(would overwrite each other on iPhone)")
     for _p, rel in files:
         if rel.startswith("Artwork/background.") or rel == "Artwork/icon.jpg":
             head = _p.read_bytes()[:8]
@@ -353,6 +407,8 @@ def main():
                                       else icon_bytes)
                     if patched_plist is not None:
                         zout.writestr(prefix + "Info.plist", patched_plist)
+                for d in empty_dirs:
+                    zout.writestr(prefix + d, b"")
                 for p, rel in files:
                     zout.write(p, prefix + rel)
                 zout.writestr(prefix + "PrivateManifest.json",
@@ -370,6 +426,12 @@ def main():
                 if len(names) != len(set(names)):
                     tmp.unlink(missing_ok=True)
                     return fail("written IPA has duplicate entries")
+                folded = [unicodedata.normalize("NFC", n).casefold()
+                          for n in names]
+                if len(folded) != len(set(folded)):
+                    tmp.unlink(missing_ok=True)
+                    return fail("written IPA has case-colliding "
+                                "entries (iPhone would drop one)")
             os.replace(tmp, out)
         except BaseException:
             tmp.unlink(missing_ok=True)

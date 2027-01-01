@@ -49,6 +49,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        # NX pattern: increased-memory-limit entitlement (no JIT).
+        CODE_SIGN_ENTITLEMENTS: BlackKnightRecompIOS.entitlements
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         DEVELOPMENT_TEAM: ""

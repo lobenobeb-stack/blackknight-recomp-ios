@@ -38,3 +38,15 @@ Milestone 55 ISFS ioctl layouts were taken from the public WiiBrew
 /dev/fs documentation and libogc isfs attr-struct layout
 (documentation only, no code copied). Credit to WiiBrew
 contributors and the libogc team.
+
+KartPad/WiiCompiled and nxnative/NX2Apple packaging patterns
+(synthetic case-insensitive FST, increased-memory entitlement
+in a placeholder signature, per-file data under sideloader
+entry limits) informed the readability fixes documented in
+docs/NX_PATTERNS.md; patterns only, no code copied. Gabe's
+own NXFusion (MIT) is credited as the Studio/preflight
+inspiration. KartPad/WiiCompiled, seedds/nxnative and
+NX2Apple remain their authors' projects.
+Project_Camelot / WiiCompiled / QilinRecomp: packaging and
+testing patterns only, no code copied (GPL-3.0 vs our
+GPL-2.0-only upstream). aurora: MIT, patterns only.

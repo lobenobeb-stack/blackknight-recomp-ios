@@ -716,3 +716,75 @@ if _clang:
     print("test_tools m46 freestanding compile ok")
 else:
     print("test_tools m46 freestanding compile skipped (no clang)")
+
+
+# --- KartPad-comparison readability fixes: Windows case must not
+# break exact iOS bundle lookup; case-colliding names refused;
+# empty disc directories preserved for the synthesized FST.
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    clean = td / "clean.ipa"
+    with zipfile.ZipFile(clean, "w") as z:
+        z.writestr("Payload/Test.app/Test", b"fake-exec")
+        import plistlib as _pl1
+        z.writestr("Payload/Test.app/Info.plist", _pl1.dumps(
+            {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+             "CFBundleExecutable": "Test"}))
+    dol = b"SYNTHETIC-DOL"
+    man = {"game_id": "RENE8P", "entry_pc": 0x80003000,
+           "function_count": 30000, "placeholder": False,
+           "dol_sha256": hashlib.sha256(dol).hexdigest(),
+           "generated_sha256": "b" * 64}
+    def make_priv(name, files):
+        priv = td / name
+        (priv / "GameData").mkdir(parents=True)
+        (priv / "manifest.json").write_text(json.dumps(man))
+        for rel, blob in files.items():
+            q = priv / rel; q.parent.mkdir(parents=True, exist_ok=True)
+            if blob is None:
+                q.mkdir(parents=True, exist_ok=True)
+            else:
+                q.write_bytes(blob)
+        return priv
+    def run_inject(priv, out):
+        return subprocess.run(
+            [sys.executable, str(root / "inject_private.py"),
+             "--ipa", str(clean), "--private-dir", str(priv),
+             "--out", str(out)], capture_output=True, text=True)
+    # MAIN.DOL + Files/ canonicalised to exact phone lookup names;
+    # empty dir preserved; disc-file case below files/ kept.
+    priv = make_priv("privcase", {
+        "GameData/MAIN.DOL": dol,
+        "GameData/Files/Sound/Test.BIN": b"12345678",
+        "GameData/Files/EmptyDir": None})
+    out = td / "case.ipa"; r = run_inject(priv, out)
+    assert r.returncode == 0, r.stderr
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+    assert "Payload/Test.app/GameData/main.dol" in names, names
+    assert "Payload/Test.app/GameData/files/Sound/Test.BIN" in names
+    assert "Payload/Test.app/GameData/files/EmptyDir/" in names
+    # Case-colliding game files refused (APFS would drop one).
+    priv = make_priv("privcollide", {
+        "GameData/main.dol": dol,
+        "GameData/files/Foo.bin": b"1",
+        "GameData/files/foo.bin": b"2"})
+    out = td / "collide.ipa"; r = run_inject(priv, out)
+    if r.returncode == 0:
+        # Case-insensitive host FS merged them into one file;
+        # the collision cannot exist there. Verify still gates
+        # a hand-built colliding IPA below.
+        pass
+    else:
+        assert not out.exists()
+    bad = td / "bad.ipa"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("Payload/Test.app/Test", b"x")
+        z.writestr("Payload/Test.app/GameData/files/Foo.bin", b"1")
+        z.writestr("Payload/Test.app/GameData/files/foo.bin", b"2")
+    r = subprocess.run([sys.executable,
+                        str(root / "verify_injection.py"),
+                        "--ipa", str(bad), "--json"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "case-colliding" in r.stdout, r.stdout
+    print("test_tools kartpad-readability ok")

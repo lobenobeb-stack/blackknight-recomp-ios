@@ -143,6 +143,16 @@ int main() {
   s.memory()->st32(REQ + 28, 64);
   assert(ipc(REQ) == 1);  // DI success = 1
   assert(s.stats().di_reads >= 1);
+  // BCA read (0xDA) completes with zeroed 64 bytes, never hangs
+  // or unknown-errors (NSMBW BCA-check hang class).
+  for (int i = 0; i < 16; i++) s.memory()->st32(BUF + 0x100 + i*4, 0xDEADBEEFu);
+  s.memory()->st32(BUF, 0xDA000000u);
+  put_req(REQ, 6, (uint32_t)di_fd, 0xDA, BUF, 0x20, BUF + 0x100);
+  s.memory()->st32(REQ + 28, 0x40);
+  assert(ipc(REQ) == 1);
+  uint32_t bca_word = 0xFFFFFFFFu;
+  assert(s.memory()->ld32(BUF + 0x100, bca_word) && bca_word == 0);
+  assert(s.memory()->ld32(BUF + 0x100 + 60, bca_word) && bca_word == 0);
   assert(s.stats().ipc_requests >= 2 && s.stats().ios_opens >= 1);
   // Save write via ISFS open/write/close, read back, readdir.
   put_str(STR, "/title/00010000/52454e45/data/save.bin");

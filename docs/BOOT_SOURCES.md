@@ -88,3 +88,38 @@ counts, Rename(8) is two 64-byte paths, GetFileStats(11) is
 file-size + seek-position on the open file fd, and GetUsage(12)
 reports used clusters/inodes. Documentation/layout only, no code
 copied. Credit to WiiBrew contributors and the libogc team.
+
+## Milestone 62 post-dlopen boot + shader loading
+
+WiiBrew Hardware/DSP and Hardware/Audio Interface register
+documentation informed DSPCR/AICR interrupt-bit fixes (no code
+copied). Shader loading is honest: the Metal present/copy
+pipeline is precompiled during renderer Init (counted in
+FrameStats.warmup_pipelines), GX TEV pipeline variants compile
+on first use and are counted in pipeline_compiles, and the
+loading state reports real file/function counts only. Present
+gating skips re-presenting an unchanged XFB (counted), and a
+3-deep command-buffer semaphore bounds GPU work in flight.
+Remaining: GX FIFO draw/copy ordering inside one chunk, XFB
+guest-RAM writeback, AX DSP mailbox handshake, Metal ring
+slice rotation. Standalone native port; no emulator, no ISO
+importer.
+
+## Project_Camelot / WiiCompiled / aurora verdict (2027-01-01)
+
+Checked against GitHub/search results: Project_Camelot
+(hyper-weesle) is a GPL-3.0 static-recomp PC port of Black
+Knight forked from WiiCompiled (patchzyy, GPL-3.0); aurora
+(encounter) is MIT. Our route is BlackKnightRecomp
+GPL-2.0-only. Copying Camelot/WiiCompiled code would force
+GPL-3.0 on the combined work and conflict with GPL-2.0-only
+parts, so no code is taken from them; patterns only, credited
+here. Aurora MIT code could legally be used with notice, but
+it is a source-level GX API for decompilations on Dawn/WebGPU
+plus nod disc-image reading -- wrong shape for our GX FIFO ->
+Metal renderer and Gabe's no-importer model, and Dawn is a
+heavy iOS dependency. Its pipeline-cache pattern matches our
+m62 warm-up/counting. Camelot 60/120 FPS is GPU frame
+interpolation (logic stays 30): rejected, no fake FPS.
+Verdict: keep BlackKnightRecomp GPL-2.0 route; aurora/
+Camelot patterns only.
