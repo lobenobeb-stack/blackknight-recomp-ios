@@ -102,8 +102,10 @@ def collect_sources(gen):
     failed "no ppc_recomp*.cpp" -- the TUs are one level up.
     Accept variants too: TUs in subfolders, or differently named
     .cpp files that define PPC_GEN_FUNC bodies. The mapping TU
-    is excluded (adapter registers every function directly;
-    FuncMappings is a static table nothing references)."""
+    is collected separately (find_mapping): generated TUs
+    reference rene8p::Code defined there (m61 phone dlopen
+    failure __ZN6rene8p4CodeE), so it must link into the dylib
+    even though FuncMappings itself is unreferenced."""
     if not gen.is_dir():
         return []
     tus = sorted(p for p in gen.rglob("ppc_recomp*.cpp")
@@ -123,6 +125,15 @@ def collect_sources(gen):
         if "PPC_GEN_FUNC" in head and "{" in head:
             found.append(p)
     return found
+
+
+def find_mapping(gen):
+    for cand in [gen / "rene8p" / "ppc_func_mapping.cpp",
+                 gen / "ppc_func_mapping.cpp"]:
+        if cand.is_file():
+            return cand
+    hits = sorted(gen.rglob("ppc_func_mapping.cpp")) if gen.is_dir() else []
+    return hits[0] if hits else None
 
 
 def find_regions(gen):
@@ -447,7 +458,8 @@ def main():
             include_dirs.append(cand)
     work = out.parent / "dylib-build"
     wrapper = work / "bkr_dylib_wrapper.cpp"
-    all_sources = sources + [regions, adapter, wrapper]
+    mapping = find_mapping(gen)
+    all_sources = sources + [regions] + ([mapping] if mapping else []) + [adapter, wrapper]
     objects = [work / (f"{i:04d}-{p.stem}.o")
                for i, p in enumerate(all_sources)]
     compile_cmds = []
@@ -490,7 +502,8 @@ def main():
                     + LLVM_INSTALL_HINT)
     if a.dry_run:
         print(f"# dry run: {len(sources)} generated TUs + regions "
-              f"+ adapter + wrapper -> {out} (jobs={jobs})")
+              f"+ {'mapping + ' if mapping else ''}adapter + wrapper "
+              f"-> {out} (jobs={jobs})")
         for cmd in compile_cmds[:2]:
             print(" ".join(cmd))
         print(f"# ... ({len(compile_cmds) - 2} more compiles)")
@@ -545,6 +558,33 @@ def main():
                     "Undefined ovr_*/hook symbols are expected to "
                     "resolve at dlopen time via dynamic_lookup; "
                     "anything else is a real link error to fix.")
+    # m61: audit undefined symbols so one phone dlopen failure
+    # cannot hide the next. Game/runtime names must resolve from
+    # ios/exported_symbols.txt; libc/libm/system names are fine.
+    nm = find_tool("llvm-nm", None)
+    if nm:
+        r = subprocess.run([nm, "-u", str(out)],
+                           capture_output=True, text=True)
+        exported = set()
+        exp_file = repo / "ios" / "exported_symbols.txt"
+        if exp_file.is_file():
+            exported = {ln.strip() for ln in
+                        exp_file.read_text().splitlines()
+                        if ln.strip() and not ln.startswith("#")}
+        bad = []
+        for ln in r.stdout.splitlines():
+            sym = ln.strip().split()[-1] if ln.strip() else ""
+            if not sym or sym in exported:
+                continue
+            if any(k in sym for k in ("rene8p", "3bkr", "_ppc_",
+                                      "_ovr_", "_mmio_", "_g_",
+                                      "PPCContext")):
+                bad.append(sym)
+        if bad:
+            return fail("undefined game/runtime symbols would fail "
+                        "dlopen on phone: " + ", ".join(sorted(set(bad))))
+        print("undefined-symbol audit ok (game/runtime names all "
+              "exported by the app shell)")
     ok, detail = macho_dylib_info(out)
     if not ok:
         return fail(f"built file is not a usable iOS dylib: {detail}")
