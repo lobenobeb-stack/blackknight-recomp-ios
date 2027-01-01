@@ -53,10 +53,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
   target_sources(bkr_runtime PRIVATE runtime/platform/ios/fiber_arm64.S)
 endif()
 if(APPLE)
+  # APPLE is true for the macOS host too (Codemagic ctest), not just
+  # iOS. metal_renderer.mm (Metal/CAMetalLayer) and ios_platform.mm
+  # (Foundation/mach) compile on macOS, but audio_out_ios.mm uses
+  # AVAudioSession (API_UNAVAILABLE(macos)) -- include it only for an
+  # iOS system; the macOS host links the nullptr audio stub instead.
+  # The iOS app itself is built via ios/project.yml (XcodeGen), which
+  # always lists audio_out_ios.mm + platform_stubs.cpp (empty on iOS).
   target_sources(bkr_runtime PRIVATE
     runtime/gx/metal_renderer.mm
-    runtime/audio/audio_out_ios.mm
     runtime/platform/ios/ios_platform.mm)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_sources(bkr_runtime PRIVATE runtime/audio/audio_out_ios.mm)
+  else()
+    target_sources(bkr_runtime PRIVATE
+      runtime/platform/ios/platform_stubs.cpp)
+  endif()
   target_link_libraries(bkr_runtime PUBLIC "-framework Metal"
     "-framework QuartzCore" "-framework Foundation"
     "-framework AVFoundation")

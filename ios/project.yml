@@ -28,7 +28,7 @@ targets:
       - path: ../runtime/platform/ios/fiber.cpp
       - path: ../runtime/platform/ios/fiber_arm64.S
       - path: ../runtime/platform/ios/ios_platform.mm
-      # Empty TU on Apple (non-Apple stubs); listed so every runtime
+      # Empty TU on iOS (host stubs); listed so every runtime
       # .cpp/.mm/.c/.S is in the app target (static_check enforces).
       - path: ../runtime/platform/ios/platform_stubs.cpp
       - path: ../generated_placeholder/generated_dispatch.cpp

@@ -4,8 +4,14 @@
 // failure by reporting Init=false. m36 (DolphiniOS pattern):
 // interruption / route-change / engine-config observers restart
 // the engine so calls/AirPods switches don't kill game audio.
-// Apple-only; excluded from host Linux build.
+// iOS-only: AVAudioSession is API_UNAVAILABLE(macos), so a plain
+// __APPLE__ guard breaks the Codemagic macOS host ctest build
+// (APPLE is true for macOS too). Guard on TARGET_OS_IOS; the macOS
+// host gets the nullptr stub in platform_stubs.cpp via CMake.
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IOS
 #import <AVFoundation/AVFoundation.h>
 #include <cstring>
 #include <vector>

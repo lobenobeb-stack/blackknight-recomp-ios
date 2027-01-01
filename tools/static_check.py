@@ -254,6 +254,27 @@ for needle in ("platform/ios/fiber.cpp", "platform/ios/fiber_arm64.S",
     chk(needle in test_tools,
         f"test_tools fiber link missing {needle} "
         "(Codemagic arm64 undefined FiberInit/FiberSwitch)")
+# Codemagic macOS host regression: APPLE is true on macOS, and
+# AVAudioSession is API_UNAVAILABLE(macos), so audio_out_ios.mm must
+# be TARGET_OS_IOS-guarded and excluded from the macOS host CMake
+# build (stub linked instead); iOS behavior unchanged.
+chk("TARGET_OS_IOS" in audio and "TargetConditionals" in audio,
+    "audio_out_ios.mm must guard AVAudioSession with TARGET_OS_IOS "
+    "(Codemagic macOS host ctest)")
+cmake = (root / "CMakeLists.txt").read_text()
+chk('CMAKE_SYSTEM_NAME STREQUAL "iOS"' in cmake
+    and cmake.index('CMAKE_SYSTEM_NAME STREQUAL "iOS"')
+        < cmake.index("runtime/audio/audio_out_ios.mm"),
+    "CMake must include audio_out_ios.mm only for iOS system "
+    "(macOS host gets platform_stubs.cpp)")
+stubs = (root / "runtime/platform/ios/platform_stubs.cpp").read_text()
+chk("TARGET_OS_IOS" in stubs and "CreateIosAudioOut" in stubs,
+    "platform_stubs.cpp must stub CreateIosAudioOut off iOS")
+for host_mm in ("runtime/gx/metal_renderer.mm",
+                "runtime/platform/ios/ios_platform.mm"):
+    chk("AVAudioSession" not in (root / host_mm).read_text()
+        and "UIKit" not in (root / host_mm).read_text(),
+        f"{host_mm}: iOS-only API in macOS host build")
 # No triangle/JIT/importer/entitlements anywhere in app shell+spec.
 shell = launcher + touch + game_view + yml + str(plist)
 for banned in ("drawPrimitives(type: .triangle", "MetalSpikeView",
