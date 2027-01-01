@@ -48,9 +48,71 @@ def macho_dylib_info(data):
         off += cmdsize
     if platform is not None and platform != 2:
         return f"Mach-O platform {platform} is not iOS (2)"
-    if b"bkr_generated_module_info" not in data:
-        return "bkr_generated_module_info export missing"
+    if "_bkr_generated_module_info" not in macho_exports(data):
+        return "bkr_generated_module_info export missing (not in dyld export trie; string presence is not an export)"
     return None  # usable
+
+
+def macho_exports(data):
+    """Real dyld exports (m64): parse LC_DYLD_EXPORTS_TRIE /
+    LC_DYLD_INFO_ONLY export trie; fall back to LC_SYMTAB defined
+    external non-private symbols. Raw string presence proved
+    nothing on Gabe's phone (16:48): the name was in the file as
+    a private-extern string but dlsym found no export."""
+    import struct
+    exports=set()
+    if len(data)<32: return exports
+    ncmds=struct.unpack("<I",data[16:20])[0]
+    off=32; trie=None; symtab=None
+    for _ in range(ncmds):
+        if off+8>len(data): break
+        cmd,cmdsize=struct.unpack("<II",data[off:off+8])
+        if cmdsize<8: break
+        if cmd==0x80000033 and off+16<=len(data):  # LC_DYLD_EXPORTS_TRIE
+            trie=struct.unpack("<II",data[off+8:off+16])
+        elif cmd in (0x22,0x80000022) and off+48<=len(data):
+            eo,es=struct.unpack("<II",data[off+40:off+48])
+            if es: trie=(eo,es)
+        elif cmd==0x2 and off+24<=len(data):  # LC_SYMTAB
+            symtab=struct.unpack("<IIII",data[off+8:off+24])
+        off+=cmdsize
+    if trie:
+        start,size=trie; end=min(len(data),start+size)
+        def uleb(p):
+            r=0;s=0
+            while p<end:
+                b=data[p];p+=1;r|=(b&0x7f)<<s
+                if not b&0x80: break
+                s+=7
+            return r,p
+        stack=[(start,"")]; seen=set()
+        while stack:
+            pos,prefix=stack.pop()
+            if pos in seen or pos>=end: continue
+            seen.add(pos)
+            tsize,p=uleb(pos)
+            if tsize: exports.add(prefix)
+            p+=tsize
+            if p>=end: continue
+            nchild=data[p];p+=1
+            for _ in range(nchild):
+                z=data.find(b"\x00",p,end)
+                if z<0: break
+                label=data[p:z].decode("utf-8","replace");p=z+1
+                delta,p=uleb(p)
+                if delta: stack.append((start+delta,prefix+label))
+        return exports
+    if symtab:
+        symoff,nsyms,stroff,strsize=symtab
+        for i in range(nsyms):
+            p=symoff+i*16
+            if p+16>len(data): break
+            n_strx,n_type,n_sect,_d,_v=struct.unpack("<IBBH Q".replace(" ",""),data[p:p+16])
+            # defined (N_SECT) external, not private-extern (N_PEXT)
+            if n_type&0x01 and (n_type&0x0e)==0x0e and not n_type&0x10 and n_strx<strsize:
+                z=data.find(b"\x00",stroff+n_strx,stroff+strsize)
+                if z>0: exports.add(data[stroff+n_strx:z].decode("utf-8","replace"))
+    return exports
 
 
 # --- PNG white/blank-icon check (keep in sync: inject + verify) ---

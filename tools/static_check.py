@@ -564,3 +564,11 @@ for ci in ("codemagic.yaml", ".github/workflows/ios.yml"):
     chk("codesign --force --sign - --entitlements" in
         (root / ci).read_text(),
         f"{ci} placeholder ad-hoc entitlement sign missing")
+
+# m64: wrapper visibility + real export-trie audit (phone 16:48).
+chk('visibility("default"), used' in bld and "macho_exports" in bld
+    and '"-u", "_bkr_generated_module_info"' in bld,
+    "m64 wrapper visibility/export audit missing")
+for tool in ("inject_private.py", "verify_injection.py"):
+    chk("macho_exports" in (root / "tools" / tool).read_text(),
+        f"m64 {tool} export-trie check missing")

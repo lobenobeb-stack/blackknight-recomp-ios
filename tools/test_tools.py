@@ -20,13 +20,25 @@ import base64 as _b64
 JPEG = _b64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAC0ALQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooorzD9VCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA/9k=")
 ARM64_EXE = b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"x" * 64
-def make_dylib(platform=2, filetype=6, export=True):
-    # mach_header_64 + LC_BUILD_VERSION(platform) + export string.
+def make_dylib(platform=2, filetype=6, export=True, string_only=False):
+    # m64: real LC_DYLD_EXPORTS_TRIE. string_only = name bytes in
+    # file but NO trie entry (Gabe phone 16:48 regression: old
+    # string check said usable, dlsym found nothing).
+    name = b"_bkr_generated_module_info"
+    # trie: root(0 term,1 child label=name -> node2), node2(term
+    # flags=0 addr=0x1000, 0 children)
+    node2 = bytes([2, 0, 0x80, 0x20, 0])
+    root_node = bytes([0, 1]) + name + b"\x00"
+    root_node += bytes([len(root_node) + 1])  # uleb offset to node2
+    trie = root_node + node2 if export else b""
+    hdr_len = 32 + 24 + (16 if export else 0)
     hdr = b"\xcf\xfa\xed\xfe" + struct.pack(
-        "<IIIIIII", 0x0100000C, 0, filetype, 1, 24, 0, 0)
+        "<IIIIIII", 0x0100000C, 0, filetype,
+        2 if export else 1, 24 + (16 if export else 0), 0, 0)
     cmd = struct.pack("<IIIIII", 0x32, 24, platform, 0xF0000, 0xF0000, 0)
-    return hdr + cmd + (b"_bkr_generated_module_info\x00" if export
-                        else b"") + b"\x00" * 64
+    trie_cmd = struct.pack("<IIII", 0x80000033, 16, hdr_len, len(trie)) if export else b""
+    tail = (name + b"\x00") if string_only else b""
+    return hdr + cmd + trie_cmd + trie + tail + b"\x00" * 64
 ARM64_DYLIB = make_dylib()
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
@@ -634,7 +646,8 @@ with tempfile.TemporaryDirectory() as td:
     for name, blob, needle in (
             ("macos", make_dylib(platform=1), "not iOS"),
             ("exec", make_dylib(filetype=2), "MH_DYLIB"),
-            ("noexport", make_dylib(export=False), "export missing")):
+            ("noexport", make_dylib(export=False), "export missing"),
+            ("stringonly", make_dylib(export=False, string_only=True), "export missing")):
         (priv / "Generated/BlackKnightGenerated.dylib").write_bytes(blob)
         bad = td / f"out-{name}.ipa"
         r = run("inject_private.py", "--ipa", str(clean),
