@@ -1,4 +1,4 @@
-# Private injection design (milestone 1)
+# Private injection design (milestone 1, final contract)
 
 - No ISO importer in IPA. No game data / generated code in repo or public CI.
 - Gabe generates code on Windows from his own USA (RENE8P) disc data;
@@ -24,3 +24,25 @@
   overwrite/re-injection/wrong-region/placeholder/hash-mismatch and
   uploads nothing. App validates via GeneratedManifest/EvaluateBootEx
   (runtime/kernel/generated_manifest.h). No ISO importer anywhere.
+
+- Final contract: `inject_private.py` embeds `GameData/` +
+  `Artwork/` + `PrivateManifest.json` into a clean unsigned IPA and
+  writes atomically (temp + rename; failures leave no corrupt IPA).
+  Artwork names are canonicalised (`Background.JPG` ->
+  `Artwork/background.jpg`, `Icon.PNG` -> `Artwork/icon.png`) so the
+  medieval launcher always finds Gabe's background/icon override;
+  without injected art the bundled medieval crimson/gold gradient +
+  medieval icon stay (never white/generic). Gabe's `icon.png`
+  (>=120x120, 1024x1024 best) replaces all loose `AppIcon*.png` and
+  Info.plist is repointed at them (catalog `CFBundleIconName`
+  dropped) so the home-screen icon is his. Refused: overwrite,
+  re-injection, symlinks/escaping paths, disc images anywhere in
+  the private dir, wrong region/placeholder/implausible entry,
+  manifest hash mismatch, bad background header, white/blank icon.
+- `verify_injection.py` (run before SideStore, `--json` for the boot
+  checklist) refuses: missing/duplicate/unsafe entries, missing
+  GameData/manifest/executable, manifest mismatch, disc images,
+  missing or white/blank decoded icon (loose AppIcons +
+  `Artwork/icon.png`), plist-referenced icon with no file, invalid
+  background header, non-arm64/non-Mach-O executable. Counts and
+  hash prefixes only; contents are never printed or uploaded.

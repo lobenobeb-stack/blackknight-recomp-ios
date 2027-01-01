@@ -29,7 +29,11 @@ else()
   set(BKR_GENERATED_SOURCES "${BKR_GENERATED_SRC}")
 endif()
 
-add_library(bkr_spike STATIC
+# OBJECT (m37): upstream_hooks.cpp references the fiber backend
+# weakly so standalone synthetic links still work; a static archive
+# would not pull fiber.o for a weak reference and guest thread
+# context switching would silently stay off in real builds.
+add_library(bkr_runtime OBJECT
   runtime/platform/ios/fiber.cpp
   runtime/gx/msl_emitter.cpp
   runtime/cpu/upstream_hooks.cpp
@@ -40,29 +44,29 @@ add_library(bkr_spike STATIC
   runtime/wiinative/gx_metal.c
   runtime/wiinative/gx_softfb.c
   ${BKR_GENERATED_SOURCES})
-target_include_directories(bkr_spike PUBLIC runtime runtime/upstream_shim)
+target_include_directories(bkr_runtime PUBLIC runtime runtime/upstream_shim)
 if(NOT MSVC)
-  target_compile_options(bkr_spike PRIVATE -Wall -Wextra)
+  target_compile_options(bkr_runtime PRIVATE -Wall -Wextra)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
-  target_sources(bkr_spike PRIVATE runtime/platform/ios/fiber_arm64.S)
+  target_sources(bkr_runtime PRIVATE runtime/platform/ios/fiber_arm64.S)
 endif()
 if(APPLE)
-  target_sources(bkr_spike PRIVATE
+  target_sources(bkr_runtime PRIVATE
     runtime/gx/metal_renderer.mm
     runtime/audio/audio_out_ios.mm
     runtime/platform/ios/ios_platform.mm)
-  target_link_libraries(bkr_spike PUBLIC "-framework Metal"
+  target_link_libraries(bkr_runtime PUBLIC "-framework Metal"
     "-framework QuartzCore" "-framework Foundation"
     "-framework AVFoundation")
 else()
-  target_sources(bkr_spike PRIVATE runtime/platform/ios/platform_stubs.cpp)
+  target_sources(bkr_runtime PRIVATE runtime/platform/ios/platform_stubs.cpp)
 endif()
 
-foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20 test_milestone22 test_milestone23 test_milestone24 test_milestone25 test_milestone26 test_milestone27 test_milestone30 test_milestone33)
+foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20 test_milestone22 test_milestone23 test_milestone24 test_milestone25 test_milestone26 test_milestone27 test_milestone30 test_milestone33 test_milestone34 test_milestone35 test_milestone36 test_milestone37)
   add_executable(${t} tests/${t}.cpp)
-  target_link_libraries(${t} PRIVATE bkr_spike m)
+  target_link_libraries(${t} PRIVATE bkr_runtime m)
   if(NOT MSVC)
     # Tests assert; Release defines NDEBUG which would compile every
     # check (and its side effects) out and make ctest vacuous in CI.

@@ -17,7 +17,7 @@
 namespace bkr {
 
 enum class BootStage {
-  kNoPrivateData,     // manifest empty: spike/launcher only
+  kNoPrivateData,     // manifest empty: launcher only
   kManifestInvalid,   // wrong region / unsafe path / no main.dol
   kBadEntry,          // entry PC outside MEM1 or unaligned
   kNoGeneratedCode,   // placeholder dispatch: cannot boot guest code

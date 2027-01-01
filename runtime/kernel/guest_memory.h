@@ -1,4 +1,4 @@
-// Masked guest-memory arena for BlackKnightRecomp iOS (milestone 0 spike).
+// Masked guest-memory arena for BlackKnightRecomp iOS (milestone 0).
 // Original code for this port. Design per BlackKnightRecomp-iOS-Plan.md:
 // upstream mirrors MEM1/MEM2 across a 4 GiB reservation; iOS cannot, so one
 // arena + `ea & 0x3FFFFFFF` collapses physical/cached/uncached aliases.
@@ -59,7 +59,8 @@ class GuestMemory {
   }
   bool valid_range(uint32_t ea, size_t n) const {
     uint32_t off = CanonAddr(ea);
-    if (off == UINT32_MAX || n == 0) return false;
+    if (off == UINT32_MAX) return false;
+    if (n == 0) return true;  // zero-length DMA/FS transfer is ok
     if (n > kArenaSize || (uint64_t)ea + n - 1 > 0xFFFFFFFFull) return false;
     size_t limit = off < kMem1Size ? kMem1Size : kArenaSize;
     return off + n <= limit && CanonAddr(ea + (uint32_t)n - 1) != UINT32_MAX;

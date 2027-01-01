@@ -7,6 +7,7 @@
 #include <vector>
 #include "msl_emitter.h"
 #include "tev.h"
+#include "texture_binding.h"
 namespace bkr {
 enum class Primitive : uint8_t { kTriangles, kTriangleStrip, kQuads, kLines };
 // Interleaved vertex the Metal backend uploads: pos4 + color4 + uv2.
@@ -35,6 +36,27 @@ struct DrawCmd {
   // Per-GX-map upload identities (milestone 13): encoder slot i
   // binds map_texture_ids[tev[i].texture]; 0 = white fallback.
   uint64_t map_texture_ids[8] = {};
+  // Per-map upload plans (m35): session decodes guest texels and
+  // uploads before encode; without these the encoder could only
+  // white-fallback every textured draw.
+  TextureUploadPlan map_texture_plans[8];
+  uint8_t map_plan_mask = 0;
+  // m37 per-draw GX state decoded from the BP/XF snapshot. Before
+  // this the Metal encoder had no depth/blend/scissor/viewport at
+  // all (painter's order, no alpha blending) and TEV register /
+  // konst / fog colors were hardcoded 1.0.
+  bool depth_test = false, depth_update = false;
+  uint32_t depth_func = 7;       // GX compare numbering
+  bool blend_enable = false, blend_subtract = false;
+  uint32_t blend_src = 1, blend_dst = 0;  // GX factor numbering
+  bool color_update = true, alpha_update = true;
+  uint32_t cull_mode = 0;        // BP gen-mode bits 14-15
+  float scissor[4] = {0, 0, 640, 528};    // x,y,w,h guest pixels
+  float viewport[4] = {0, 0, 640, 480};   // x,y,w,h guest pixels
+  float tev_c0[4] = {1, 1, 1, 1}, tev_c1[4] = {1, 1, 1, 1},
+        tev_c2[4] = {1, 1, 1, 1};
+  float konst[4] = {1, 1, 1, 1};  // stage-0 selected konst (approx)
+  float fog_color[4] = {0, 0, 0, 1};
   std::vector<GxVertex> vertices; // empty until vertex loader lands
 };
 class DrawQueue {

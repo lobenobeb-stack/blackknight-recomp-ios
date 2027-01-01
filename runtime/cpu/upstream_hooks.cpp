@@ -14,6 +14,16 @@
 #include <vector>
 #include "../input/wpad_traps.h"
 #include "../kernel/guest_memory.h"
+#include "../platform/ios/fiber.h"
+#include <memory>
+// Weak fiber symbols: the real build links fiber.cpp (+arm64 asm);
+// standalone synthetic links of this TU (tools/test_tools.py) do
+// not, and must still link with context switching counted off.
+namespace bkr {
+void FiberInit(Fiber&, uint8_t*, size_t, void (*)(void*), void*)
+    __attribute__((weak));
+void FiberSwitch(Fiber&, Fiber&) __attribute__((weak));
+}  // namespace bkr
 
 extern "C" volatile uint32_t g_ppcIrqPending; volatile uint32_t g_ppcIrqPending = 0;
 extern "C" uint32_t g_tasProbe[16]; uint32_t g_tasProbe[16] = {};
@@ -46,6 +56,25 @@ std::vector<PendingCb> g_pending;
 uint32_t g_sampling_cb[4] = {}, g_connect_cb[4] = {}, g_extension_cb[4] = {};
 uint32_t g_data_format[4] = {};
 bool g_motor_enabled = true, g_speaker[4] = {}, g_wpad_init = false;
+uint32_t g_kpad_prev_buttons = 0;
+bool g_clock_enabled = false;
+std::function<void()> g_clock_tick;
+uint64_t g_clock_last_ns = 0;
+bool g_in_irq = false;
+// Guest thread fibers keyed by OSContext guest address (m37).
+struct GuestFiber {
+  bkr::Fiber fiber;
+  std::vector<uint8_t> stack;
+  uint32_t ctx_addr = 0;
+  PPCContext* ctx_ptr = nullptr;  // live ctx of the running fiber
+  uint8_t* base = nullptr;
+  bool started = false;
+  bool finished = false;
+};
+std::unordered_map<uint32_t, std::unique_ptr<GuestFiber>> g_fibers;
+bkr::Fiber g_host_fiber;          // session/entry host stack
+GuestFiber* g_current_fiber = nullptr;  // null = host stack
+uint32_t g_resume_ctx_addr = 0;   // context the host stack saved as
 uint64_t HostTb() {
   using namespace std::chrono;
   static const auto t0 = steady_clock::now();
@@ -104,6 +133,41 @@ size_t PumpWpadCallbacks(PPCContext& ctx, uint8_t* base) {
   }
   return n;
 }
+size_t FireSamplingCallback(PPCContext& ctx, uint8_t* base) {
+  if (!g_sampling_cb[0] || !Connected(0)) return 0;
+  PPCContext saved = ctx;
+  ctx.r[3] = 0;
+  ppc_call_indirect(ctx, base, g_sampling_cb[0]);
+  ctx = saved;
+  g_diag.sampling_callbacks_fired++;
+  return 1;
+}
+void SetIrqPending(bool pending) { g_ppcIrqPending = pending ? 1 : 0; }
+void SetGuestClock(bool enabled, std::function<void()> on_tick) {
+  g_clock_enabled = enabled;
+  g_clock_tick = std::move(on_tick);
+  g_clock_last_ns = 0;
+}
+void ResetHookSessionState() {
+  g_pending.clear();
+  for (int i = 0; i < 4; i++) {
+    g_sampling_cb[i] = g_connect_cb[i] = g_extension_cb[i] = 0;
+    g_data_format[i] = 0;
+    g_speaker[i] = false;
+  }
+  g_wpad_init = false;
+  g_motor_enabled = true;
+  g_kpad_prev_buttons = 0;
+  g_ppcIrqPending = 0;
+  g_dec_armed = false;
+  g_in_irq = false;
+  // Fibers of a previous session hold host stacks into dead guest
+  // code; drop them (never switch into one again).
+  g_fibers.clear();
+  g_current_fiber = nullptr;
+  g_resume_ctx_addr = 0;
+  SetGuestClock(false, nullptr);
+}
 }  // namespace bkr
 
 extern "C" void bkr_ppc_mem_fault(uint32_t ea, int) {
@@ -141,57 +205,94 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base,
   g_diag.last_uncovered_pc = addr;
   g_diag.last_uncovered_lr = ctx.lr;
 }
-extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t*) {
+extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
   g_diag.irq_checks++;
-  bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
-  if ((g_ppcIrqPending || dec) && (ctx.msr & 0x8000u)) {
-    // Delivery into guest exception vectors needs fiber/thread
-    // context semantics (counted gate); clear pending so generated
-    // PPC_CHECK_IRQ does not spin, record that it happened.
-    g_diag.irq_delivered++;
-    g_diag.ovr_unimplemented++;
-    g_ppcIrqPending = 0;
-    g_dec_armed = false;
+  // m37 guest self-clocking retrace: a guest blocked inside one
+  // generated call polling VIGetRetraceCount / waiting on the VI
+  // interrupt must still see time pass; the session only bumps
+  // retrace between RunFrame calls, which never happen while the
+  // guest call is blocked. Advance at 60Hz wall time here (guest
+  // loop backedges call PPC_CHECK_IRQ). Session callback bumps
+  // Hollywood VI/PI + retrace count; present/input stay session-side.
+  if (g_clock_enabled) {
+    using namespace std::chrono;
+    uint64_t ns = (uint64_t)duration_cast<nanoseconds>(
+                      steady_clock::now().time_since_epoch()).count();
+    if (!g_clock_last_ns) g_clock_last_ns = ns;
+    while (ns - g_clock_last_ns >= 16666666ull) {
+      g_clock_last_ns += 16666666ull;
+      g_retrace++;
+      g_diag.retrace_clock_ticks++;
+      if (g_clock_tick) g_clock_tick();
+      if (ns - g_clock_last_ns > 250000000ull) {
+        g_clock_last_ns = ns;  // long hitch: don't burst-catch-up
+        break;
+      }
+    }
   }
+  bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
+  if (!(g_ppcIrqPending || dec) || !(ctx.msr & 0x8000u) || g_in_irq)
+    return;
+  // Deliver into the guest external-interrupt vector (0x80000500;
+  // decrementer 0x80000900) when the recompiled handler exists.
+  // Before m37 pending was simply cleared + counted, so VI/DI/PE
+  // interrupt handlers never ran and thread waits never woke.
+  uint32_t vector = dec && !g_ppcIrqPending ? 0x80000900u : 0x80000500u;
+  PPCFunc handler = ppc_lookup(vector);
+  if (!handler) handler = ppc_lookup(vector & 0x7FFFFFFFu);
+  g_ppcIrqPending = 0;
+  if (dec) g_dec_armed = false;
+  if (!handler) {
+    g_diag.irq_no_handler++;
+    g_diag.ovr_unimplemented++;
+    return;
+  }
+  uint32_t saved_lr = ctx.lr, saved_msr = ctx.msr;
+  ctx.srr0 = ctx.lr;             // return address approximation:
+  ctx.srr1 = ctx.msr;            // generated code has no guest PC
+  ctx.msr &= ~0x8000u;           // EE off inside handler
+  g_in_irq = true;
+  handler(ctx, base);
+  g_in_irq = false;
+  ctx.lr = saved_lr;
+  ctx.msr = saved_msr;
+  g_diag.irq_delivered++;
 }
-// MMIO: 32-bit bus seam; 8/16-bit are lanes of the 32-bit register
-// (upstream read16/write16 RMW semantics for non-16-bit blocks).
-extern "C" uint32_t mmio_read32(uint32_t ea) {
+// MMIO: width-aware bus seam (m37). 8/16-bit accesses go to the
+// bus as lanes; the old RMW form emitted 4 FIFO bytes for every
+// st8 to the write-gather pipe and re-triggered side-effect
+// registers on the read half of every narrow write.
+static uint32_t MmioRead(uint32_t ea, int width) {
   g_diag.mmio_reads++;
   uint32_t v = 0;
-  if (!g_mmio || !g_mmio->Read32(ea & ~3u, v)) {
+  if (!g_mmio || !g_mmio->Read(ea, v, width)) {
     g_diag.mmio_faults++;
     g_diag.last_mmio_fault = ea;
     return 0;
   }
-  return v;
+  return (v & bkr::MmioLaneMask(ea, width)) >>
+         bkr::MmioLaneShift(ea, width);
 }
-extern "C" uint32_t mmio_read16(uint32_t ea) {
-  uint32_t v = mmio_read32(ea & ~3u);
-  return (ea & 2) ? (v & 0xFFFF) : (v >> 16);
-}
-extern "C" uint32_t mmio_read8(uint32_t ea) {
-  uint32_t v = mmio_read16(ea & ~1u);
-  return (ea & 1) ? (v & 0xFF) : (v >> 8);
-}
-extern "C" void mmio_write32(uint32_t ea, uint32_t v) {
+static void MmioWrite(uint32_t ea, uint32_t v, int width) {
   g_diag.mmio_writes++;
-  if (!g_mmio || !g_mmio->Write32(ea & ~3u, v)) {
+  uint32_t lane = (v << bkr::MmioLaneShift(ea, width)) &
+                  bkr::MmioLaneMask(ea, width);
+  if (!g_mmio || !g_mmio->Write(ea, lane, width)) {
     g_diag.mmio_faults++;
     g_diag.last_mmio_fault = ea;
   }
 }
+extern "C" uint32_t mmio_read32(uint32_t ea) { return MmioRead(ea, 4); }
+extern "C" uint32_t mmio_read16(uint32_t ea) { return MmioRead(ea, 2); }
+extern "C" uint32_t mmio_read8(uint32_t ea) { return MmioRead(ea, 1); }
+extern "C" void mmio_write32(uint32_t ea, uint32_t v) {
+  MmioWrite(ea, v, 4);
+}
 extern "C" void mmio_write16(uint32_t ea, uint32_t v) {
-  uint32_t cur = mmio_read32(ea & ~3u);
-  if (ea & 2) cur = (cur & 0xFFFF0000u) | (v & 0xFFFF);
-  else cur = (cur & 0xFFFFu) | (v << 16);
-  mmio_write32(ea & ~3u, cur);
+  MmioWrite(ea, v, 2);
 }
 extern "C" void mmio_write8(uint32_t ea, uint32_t v) {
-  uint32_t cur = mmio_read16(ea & ~1u);
-  if (ea & 1) cur = (cur & 0xFF00u) | (v & 0xFF);
-  else cur = (cur & 0xFFu) | ((v & 0xFF) << 8);
-  mmio_write16(ea & ~1u, cur);
+  MmioWrite(ea, v, 1);
 }
 extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t tbr) {
   uint64_t tb = HostTb();
@@ -375,15 +476,161 @@ void WriteGuest(uint8_t* base, uint32_t ea, const uint8_t* p, size_t n) {
   for (size_t i = 0; i < n; i++) st8(base, ea + (uint32_t)i, p[i]);
 }
 }  // namespace
+// --- Guest thread contexts (m37) ---------------------------------
+// Before m37 these were counted no-ops: a loading thread created
+// with OSCreateThread/OSInitContext and scheduled via
+// OSSaveContext/OSLoadContext never ran, so work queued on it
+// (level loading) stalled while the main thread kept the menu up.
+// Now: OSContext regs serialize to/from guest RAM (SDK layout:
+// gpr 0x00, cr 0x80, lr 0x84, ctr 0x88, xer 0x8C, fpr 0x90,
+// fpscr 0x194, srr0 0x198, srr1 0x19C, gqr 0x1A4, psf 0x1C8),
+// and each guest context runs on a host fiber. The shared
+// PPCContext is snapshotted before every switch and restored on
+// resume (r3=1, matching OSLoadContext's resume convention), so
+// generated call frames on each fiber see their own registers.
+namespace {
+void SaveCtxToGuest(PPCContext& ctx, uint8_t* base, uint32_t addr) {
+  for (int i = 0; i < 32; i++) st32(base, addr + 4 * i, ctx.r[i]);
+  st32(base, addr + 0x80, ppc_get_cr(ctx));
+  st32(base, addr + 0x84, ctx.lr);
+  st32(base, addr + 0x88, ctx.ctr);
+  st32(base, addr + 0x8C, ppc_get_xer(ctx));
+  for (int i = 0; i < 32; i++) {
+    uint64_t u;
+    double d = ctx.f[i].f64;
+    std::memcpy(&u, &d, 8);
+    st32(base, addr + 0x90 + 8 * i, (uint32_t)(u >> 32));
+    st32(base, addr + 0x94 + 8 * i, (uint32_t)u);
+    double ps = ctx.f[i].ps1;
+    std::memcpy(&u, &ps, 8);
+    st32(base, addr + 0x1C8 + 8 * i, (uint32_t)(u >> 32));
+    st32(base, addr + 0x1CC + 8 * i, (uint32_t)u);
+  }
+  st32(base, addr + 0x194, ctx.fpscr);
+  st32(base, addr + 0x198, ctx.lr);   // srr0 = resume address
+  st32(base, addr + 0x19C, ctx.msr);  // srr1
+  for (int i = 0; i < 8; i++) st32(base, addr + 0x1A4 + 4 * i, ctx.gqr[i]);
+}
+void LoadCtxFromGuest(PPCContext& ctx, uint8_t* base, uint32_t addr) {
+  for (int i = 0; i < 32; i++) ctx.r[i] = ld32(base, addr + 4 * i);
+  ppc_set_cr(ctx, ld32(base, addr + 0x80));
+  ctx.lr = ld32(base, addr + 0x84);
+  ctx.ctr = ld32(base, addr + 0x88);
+  ppc_set_xer(ctx, ld32(base, addr + 0x8C));
+  for (int i = 0; i < 32; i++) {
+    uint64_t u = ((uint64_t)ld32(base, addr + 0x90 + 8 * i) << 32) |
+                 ld32(base, addr + 0x94 + 8 * i);
+    std::memcpy(&ctx.f[i].f64, &u, 8);
+    u = ((uint64_t)ld32(base, addr + 0x1C8 + 8 * i) << 32) |
+        ld32(base, addr + 0x1CC + 8 * i);
+    std::memcpy(&ctx.f[i].ps1, &u, 8);
+  }
+  ctx.fpscr = ld32(base, addr + 0x194);
+  ctx.srr0 = ld32(base, addr + 0x198);
+  ctx.srr1 = ld32(base, addr + 0x19C);
+  if (ctx.srr1) ctx.msr = ctx.srr1;
+  for (int i = 0; i < 8; i++) ctx.gqr[i] = ld32(base, addr + 0x1A4 + 4 * i);
+}
+bool FiberBackendAvailable() {
+#if defined(__aarch64__) || defined(BKR_FIBER_UCONTEXT)
+  return &bkr::FiberSwitch != nullptr && &bkr::FiberInit != nullptr;
+#else
+  return false;
+#endif
+}
+void GuestFiberEntry(void* arg) {
+  GuestFiber* gf = (GuestFiber*)arg;
+  PPCContext& ctx = *gf->ctx_ptr;
+  LoadCtxFromGuest(ctx, gf->base, gf->ctx_addr);
+  uint32_t entry = ctx.srr0;
+  ppc_call_indirect(ctx, gf->base, entry);
+  gf->finished = true;
+  // Thread function returned: switch back to the host stack. The
+  // guest scheduler normally never lets this happen (OSThread
+  // exit goes through OSLoadContext), so count it honestly.
+  g_diag.ovr_unimplemented++;
+  GuestFiber* self = g_current_fiber;
+  g_current_fiber = nullptr;
+  bkr::FiberSwitch(self->fiber, g_host_fiber);
+  std::abort();  // unreachable: finished fibers are never resumed
+}
+}  // namespace
 OVR(OSSaveContext, 0x8053DAB0) {
-  (void)base; g_diag.ovr_calls++; Unimplemented(0x8053DAB0u);
-  ctx.r[3] = 0;  // fiber context switch gate; see header
+  g_diag.ovr_calls++;
+  uint32_t addr = ctx.r[3];
+  if (!addr || (addr & 3u) || bkr::CanonAddr(addr) == UINT32_MAX) {
+    Unimplemented(0x8053DAB0u);  // unservicable context address
+    ctx.r[3] = 0;
+    return;
+  }
+  {
+    SaveCtxToGuest(ctx, base, addr);
+    if (g_current_fiber) g_current_fiber->ctx_addr = addr;
+    else g_resume_ctx_addr = addr;
+  }
+  ctx.r[3] = 0;  // first return; resume path sets r3=1
 }
 OVR(OSLoadContext, 0x8053DB30) {
-  (void)base; g_diag.ovr_calls++; Unimplemented(0x8053DB30u);
+  g_diag.ovr_calls++;
+  uint32_t addr = ctx.r[3];
+  if (!addr || !FiberBackendAvailable()) {
+    Unimplemented(0x8053DB30u);
+    return;
+  }
+  GuestFiber* cur = g_current_fiber;
+  uint32_t cur_addr = cur ? cur->ctx_addr : g_resume_ctx_addr;
+  if (addr == cur_addr && cur) return;  // loading self: no-op
+  // Snapshot the shared PPCContext for whoever we are leaving;
+  // restored verbatim when this stack is resumed.
+  PPCContext snapshot = ctx;
+  if (cur && addr == g_resume_ctx_addr) {
+    // Target is the host/entry stack saved via OSSaveContext.
+    g_diag.context_switches++;
+    g_current_fiber = nullptr;
+    bkr::FiberSwitch(cur->fiber, g_host_fiber);
+    g_current_fiber = cur;
+    ctx = snapshot;
+    ctx.r[3] = 1;
+    return;
+  }
+  auto it = g_fibers.find(addr);
+  GuestFiber* target = nullptr;
+  if (it != g_fibers.end() && !it->second->finished) {
+    target = it->second.get();
+  } else {
+    auto gf = std::make_unique<GuestFiber>();
+    gf->ctx_addr = addr;
+    gf->ctx_ptr = &ctx;
+    gf->base = base;
+    gf->stack.assign(1024 * 1024, 0);
+    bkr::FiberInit(gf->fiber, gf->stack.data(), gf->stack.size(),
+                   &GuestFiberEntry, gf.get());
+    target = gf.get();
+    g_fibers[addr] = std::move(gf);
+    g_diag.context_creates++;
+  }
+  target->ctx_ptr = &ctx;
+  target->base = base;
+  g_diag.context_switches++;
+  g_current_fiber = target;
+  if (cur) bkr::FiberSwitch(cur->fiber, target->fiber);
+  else bkr::FiberSwitch(g_host_fiber, target->fiber);
+  // Resumed: another context loaded us back. Restore our registers
+  // (the shared PPCContext currently holds the other thread's).
+  g_current_fiber = cur;
+  ctx = snapshot;
+  ctx.r[3] = 1;  // OSSaveContext resume convention
 }
 OVR(OSInitContext, 0x8053DC94) {
-  (void)base; g_diag.ovr_calls++; Unimplemented(0x8053DC94u);
+  g_diag.ovr_calls++;
+  uint32_t addr = ctx.r[3], pc = ctx.r[4], stack = ctx.r[5];
+  if (!addr) return;
+  for (uint32_t i = 0; i < 0x2C8; i += 4) st32(base, addr + i, 0);
+  st32(base, addr + 4, stack);        // gpr[1]
+  st32(base, addr + 0x198, pc);       // srr0 entry
+  st32(base, addr + 0x19C, 0xB032u);  // srr1: EE|FP|ME|IR|DR|RI
+  // A re-initialized context must not resume a stale fiber.
+  g_fibers.erase(addr);
 }
 OVR(OSEnableInterrupts, 0x80541740) {
   g_diag.ovr_calls++;
@@ -447,17 +694,22 @@ OVR(WPADSetSamplingCallback, 0x803D4BE4) {
 }
 OVR(WPADSetConnectCallback, 0x803D4C6C) {
   (void)base; g_diag.ovr_calls++;
-  uint32_t old = g_connect_cb[ctx.r[3] & 3];
-  g_connect_cb[ctx.r[3] & 3] = ctx.r[4];
+  // m37 bug: channel was read from ctx.r[3] AFTER overwriting it
+  // with the old callback address, so the queued connect callback
+  // fired with channel = old_cb & 3 (only accidentally 0 first time).
+  uint32_t chan = ctx.r[3] & 3, cb = ctx.r[4];
+  uint32_t old = g_connect_cb[chan];
+  g_connect_cb[chan] = cb;
   ctx.r[3] = old;
-  if (ctx.r[4]) QueueCb(ctx.r[4], ctx.r[3] & 3, 0);
+  if (cb) QueueCb(cb, chan, 0);
 }
 OVR(WPADSetExtensionCallback, 0x803D4CF4) {
   (void)base; g_diag.ovr_calls++;
-  uint32_t old = g_extension_cb[ctx.r[3] & 3];
-  g_extension_cb[ctx.r[3] & 3] = ctx.r[4];
+  uint32_t chan = ctx.r[3] & 3, cb = ctx.r[4];
+  uint32_t old = g_extension_cb[chan];
+  g_extension_cb[chan] = cb;
   ctx.r[3] = old;
-  if (ctx.r[4]) QueueCb(ctx.r[4], ctx.r[3] & 3, 0);
+  if (cb) QueueCb(cb, chan, 0);
 }
 OVR(WPADGetDataFormat, 0x803D4D50) {
   (void)base; g_diag.ovr_calls++; ctx.r[3] = g_data_format[ctx.r[3] & 3];
@@ -547,12 +799,58 @@ OVR(WPADControlExtension, 0x803D8518) {
   ctx.r[3] = 0;
 }
 OVR(KPADReadCore, 0x80574558) {
-  // Upstream pumps WPAD then calls the recompiled original. The
-  // original (fn_80574558_impl) is not registered in the dispatch
-  // table (adapter registers the ovr forwarder), so calling the
-  // original here is a counted gate until originals are wired.
+  // m37: was a counted no-op returning without touching the
+  // KPADStatus buffer or r3 -- a game reading input through KPAD
+  // (Black Knight sword/guard path) saw stale/zero buttons, so
+  // A/+ could register in WPADRead yet never advance past title.
+  // Fill KPADStatus (WiiBrew layout): hold/trig/release u32,
+  // acc vec3 f32, acc_speed, acc_diff vec3, pos vec2, vec vec2,
+  // orient vec3, dev_type u8, wpad_err s8, dpd_valid u8,
+  // data_valid u8, ex_status nunchuk {stick vec2, acc vec3,
+  // acc_speed, acc_diff vec3}. Returns samples read (1 or 0).
   g_diag.ovr_calls++;
-  bkr::PumpWpadCallbacks(ctx, base);
+  g_diag.kpad_reads++;
+  // Exact KPAD filtering/orientation/DPD processing is still a
+  // counted approximation gate (buttons/accel/stick are real).
   Unimplemented(0x80574558u);
+  bkr::PumpWpadCallbacks(ctx, base);
+  int chan = (int)ctx.r[3];
+  uint32_t buf = ctx.r[4];
+  if (chan != 0 || !buf || !Connected(0)) {
+    if (buf) {
+      for (uint32_t i = 0; i < 0x6C; i += 4) st32(base, buf + i, 0);
+      st8(base, buf + 0x45, 0xFF);  // wpad_err = -1 no controller
+    }
+    ctx.r[3] = 0;
+    return;
+  }
+  bkr::PadState pad = g_pad();
+  uint32_t hold = pad.buttons | (pad.nunchuk_c ? 0x4000u : 0) |
+                  (pad.nunchuk_z ? 0x2000u : 0);
+  uint32_t trig = hold & ~g_kpad_prev_buttons;
+  uint32_t release = g_kpad_prev_buttons & ~hold;
+  g_kpad_prev_buttons = hold;
+  auto putf = [&](uint32_t off, float v) {
+    uint32_t u;
+    std::memcpy(&u, &v, 4);
+    st32(base, buf + off, u);
+  };
+  for (uint32_t i = 0; i < 0x6C; i += 4) st32(base, buf + i, 0);
+  st32(base, buf + 0x00, hold);
+  st32(base, buf + 0x04, trig);
+  st32(base, buf + 0x08, release);
+  putf(0x0C, pad.accel_x); putf(0x10, pad.accel_y);
+  putf(0x14, pad.accel_z);
+  float dev = std::fabs(pad.accel_x) + std::fabs(pad.accel_y) +
+              std::fabs(pad.accel_z - 1.0f);
+  putf(0x18, dev);  // acc_speed (swing magnitude proxy, real accel)
+  putf(0x48, pad.stick_x);                 // ex nunchuk stick x
+  putf(0x4C, pad.stick_y);                 // ex nunchuk stick y
+  putf(0x58, 1.0f);                        // ex nunchuk acc z = 1g
+  st8(base, buf + 0x44, bkr::kWpadDevFreestyle);  // dev_type
+  st8(base, buf + 0x45, 0);                       // wpad_err
+  st8(base, buf + 0x46, 0);                       // dpd_valid_fg
+  st8(base, buf + 0x47, 1);                       // data_valid_fg
+  ctx.r[3] = 1;
 }
 #undef OVR

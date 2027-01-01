@@ -30,6 +30,22 @@ class SaveContainer {
   explicit SaveContainer(std::string documents)
       : dir_(SaveDir(documents)) {}
   const std::string& dir() const { return dir_; }
+  // Remove .tmp orphans from crashed atomic writes (m35); never
+  // touches real saves. Returns count removed.
+  uint64_t CleanupOrphans() const {
+    uint64_t removed = 0;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir_, ec)) return 0;
+    for (auto& de : std::filesystem::directory_iterator(dir_, ec)) {
+      if (ec || !de.is_regular_file(ec)) continue;
+      std::string name = de.path().filename().string();
+      if (name.size() > 4 &&
+          name.compare(name.size() - 4, 4, ".tmp") == 0 &&
+          std::filesystem::remove(de.path(), ec) && !ec)
+        removed++;
+    }
+    return removed;
+  }
   bool EnsureDir() const {
     std::error_code ec;
     std::filesystem::create_directories(dir_, ec);

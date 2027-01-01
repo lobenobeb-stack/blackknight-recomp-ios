@@ -8,12 +8,94 @@ executable/Info.plist, missing GameData/main.dol or
 PrivateManifest.json, manifest region/placeholder/entry/function
 count invalid, main.dol sha256 != manifest dol_sha256, any ISO/
 disc image inside the IPA (no ISO importer, no disc in bundle),
-unsafe zip paths. Optional --manifest cross-checks the external
+unsafe/duplicate zip paths, missing or white/blank home-screen
+icon (loose AppIcon*.png + Artwork/icon.png decoded, medieval
+default or Gabe's override -- never white), plist-referenced icon
+files absent from the bundle, invalid background header, and a
+non-arm64/non-Mach-O executable. Optional --manifest cross-checks the external
 manifest.json against the embedded PrivateManifest.json, and
 --expect-functions pins the count (28819 for Gabe's USA build).
 --json emits machine-readable diagnostics for the boot checklist.
 """
-import argparse, hashlib, json, pathlib, plistlib, sys, zipfile
+import argparse, hashlib, json, pathlib, plistlib, struct, sys, zipfile
+
+# --- PNG white/blank-icon check (keep in sync: inject + verify) ---
+# Stdlib-only decode (non-interlaced, 8/16-bit). Returns
+# (width, height, blank_fraction|None): fraction of sampled pixels
+# that are near-white or fully transparent. None = undecodable
+# shape (interlaced/sub-byte); callers warn, never silently pass a
+# decodable white icon. Medieval default + Gabe's art are varied
+# crimson/gold, far from the >=0.98 refusal line.
+def png_info(data):
+    import struct, zlib
+    if len(data) < 33 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos, idat, plte, ihdr = 8, b"", None, None
+    while pos + 8 <= len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ, chunk = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + ln]
+        if typ == b"IHDR": ihdr = chunk
+        elif typ == b"PLTE": plte = chunk
+        elif typ == b"IDAT": idat += chunk
+        elif typ == b"IEND": break
+        pos += 12 + ln
+    if ihdr is None or len(ihdr) < 13:
+        return None
+    w, h, depth, ctype, _c, _f, inter = struct.unpack(">IIBBBBB", ihdr[:13])
+    if w <= 0 or h <= 0:
+        return None
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
+    if chans is None or depth not in (8, 16) or inter or not idat:
+        return (w, h, None)
+    bpp = chans * (depth // 8)
+    stride = w * bpp
+    try:
+        raw = zlib.decompress(idat)
+    except Exception:
+        return (w, h, None)
+    if len(raw) < h * (stride + 1):
+        return (w, h, None)
+    step = max(1, (w * h) // 4096)
+    blank = total = 0
+    prev = bytearray(stride)
+    for y in range(h):
+        row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        ft = raw[y * (stride + 1)]
+        for i in range(stride):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 1: row[i] = (row[i] + a) & 0xFF
+            elif ft == 2: row[i] = (row[i] + b) & 0xFF
+            elif ft == 3: row[i] = (row[i] + (a + b) // 2) & 0xFF
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                row[i] = (row[i] + pr) & 0xFF
+        prev = row
+        for x in range(0, w, step):
+            o = x * bpp
+            px = [row[o + i * (depth // 8)] for i in range(chans)]
+            if ctype == 3:
+                if plte is None or px[0] * 3 + 2 >= len(plte): continue
+                r, g, bl = plte[px[0] * 3:px[0] * 3 + 3]
+                alpha = 255
+            elif ctype == 0:
+                r = g = bl = px[0]; alpha = 255
+            elif ctype == 4:
+                r = g = bl = px[0]; alpha = px[1]
+            elif ctype == 2:
+                r, g, bl = px; alpha = 255
+            else:
+                r, g, bl, alpha = px
+            total += 1
+            if alpha < 16 or (r >= 245 and g >= 245 and bl >= 245):
+                blank += 1
+    return (w, h, blank / total if total else None)
+
+def fail(msg): print(f"ERROR: {msg}", file=sys.stderr); return 1
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -38,6 +120,8 @@ def main():
             with z:
                 names = z.namelist()
                 diag["entries"] = len(names)
+                if len(names) != len(set(names)):
+                    err("duplicate zip entries in IPA")
                 for n in names:
                     parts = n.split("/")
                     if n.startswith("/") or ".." in parts:
@@ -75,6 +159,35 @@ def main():
                     if not diag["icon_files"]:
                         err("no AppIcon*.png in bundle "
                             "(white home-screen icon)")
+                    # Decode icons: refuse white/blank, flag tiny.
+                    diag["icon_blank_fraction"] = {}
+                    for n in diag["icon_files"] + (
+                            ["Artwork/icon.png"]
+                            if diag["artwork_icon"] else []):
+                        info = png_info(z.read(prefix + n))
+                        if info is None:
+                            err(f"{n} is not a PNG (white/broken icon)")
+                            continue
+                        diag["icon_blank_fraction"][n] = info[2]
+                        if info[0] < 120 or info[1] < 120:
+                            err(f"{n} too small {info[0]}x{info[1]} "
+                                "(white/blurry home-screen icon)")
+                        if info[2] is None:
+                            diag["warnings"].append(
+                                f"{n}: PNG shape undecodable here, "
+                                "white check skipped")
+                        elif info[2] >= 0.98:
+                            err(f"{n} is white/blank "
+                                "(refusing white home-screen icon)")
+                    for n in names:
+                        if n.startswith(prefix + "Artwork/background."):
+                            head = z.read(n)[:8]
+                            ok = head.startswith(b"\xff\xd8\xff") \
+                                if n.endswith(".jpg") else \
+                                head.startswith(b"\x89PNG")
+                            if not ok:
+                                err(f"{n[len(prefix):]} header does not "
+                                    "match its extension")
                     man = None
                     if prefix + "PrivateManifest.json" not in names:
                         err("PrivateManifest.json missing "
@@ -151,6 +264,13 @@ def main():
                                     not diag["plist_icon_name"]:
                                 err("Info.plist has no CFBundleIcons "
                                     "(white home-screen icon)")
+                            for base in diag["plist_icon_files"]:
+                                if not any(
+                                        prefix + base + suf in names
+                                        for suf in (".png", "@2x.png",
+                                                    "@3x.png")):
+                                    err(f"Info.plist icon {base} has no "
+                                        "file in bundle (white icon)")
                             exe = plist.get("CFBundleExecutable")
                         except Exception:
                             err("Info.plist does not parse")
@@ -161,14 +281,24 @@ def main():
                         else:
                             diag["executable_bytes"] = z.getinfo(
                                 prefix + exe).file_size
-                            head = z.read(prefix + exe)[:4]
-                            # Mach-O 64 / fat magics.
-                            if head not in (b"\xcf\xfa\xed\xfe",
-                                            b"\xca\xfe\xba\xbe",
-                                            b"\xbe\xba\xfe\xca"):
-                                diag["warnings"].append(
-                                    "executable is not Mach-O "
-                                    "(synthetic IPA?)")
+                            head = z.read(prefix + exe)[:8]
+                            # Mach-O 64 arm64: magic + CPU_TYPE_ARM64
+                            # (0x0100000C, little-endian). Fat binary
+                            # accepted only if an arm64 slice exists.
+                            diag["executable_arm64"] = False
+                            if head[:4] == b"\xcf\xfa\xed\xfe" and \
+                                    len(head) == 8 and struct.unpack(
+                                        "<I", head[4:8])[0] == 0x0100000C:
+                                diag["executable_arm64"] = True
+                            elif head[:4] in (b"\xca\xfe\xba\xbe",
+                                              b"\xbe\xba\xfe\xca"):
+                                blob = z.read(prefix + exe)[:4096]
+                                diag["executable_arm64"] = \
+                                    struct.pack(">I", 0x0100000C) in blob or \
+                                    struct.pack("<I", 0x0100000C) in blob
+                            if not diag["executable_arm64"]:
+                                err("executable is not arm64 Mach-O "
+                                    "(wrong-arch or synthetic IPA)")
     diag["ok"] = not diag["errors"]
     if a.json:
         print(json.dumps(diag, indent=2, sort_keys=True))

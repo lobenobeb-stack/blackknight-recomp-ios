@@ -12,19 +12,30 @@
 // Play session (m28). configurePlay stores launcher settings;
 // attachLayer hands the MTKView CAMetalLayer to the Metal renderer
 // and attempts session start; playStatusSummary is the honest stage.
-+ (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60;
++ (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60
+                   widescreen:(BOOL)widescreen;
 + (NSString *)attachLayer:(id)layer;
 + (NSString *)playStatusSummary;
 + (NSString *)playDetailSummary;
 + (BOOL)tickPlayFrame;
+// m36 DolphiniOS-pattern shell: pause on background/interruption,
+// thermal quality cap for next Play (patterns only, no JIT/importer).
++ (void)setPlayPaused:(BOOL)paused;
++ (void)setThermalState:(NSInteger)state lowPower:(BOOL)lowPower;
 + (void)stopPlay;
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
             swing:(BOOL)swing guard:(BOOL)guard
+             plus:(BOOL)plus minus:(BOOL)minus
+               up:(BOOL)up down:(BOOL)down
+             left:(BOOL)left right:(BOOL)right
            stickX:(double)stickX stickY:(double)stickY;
 + (void)setControllerConnected:(BOOL)connected a:(BOOL)a b:(BOOL)b
                              x:(BOOL)x y:(BOOL)y
                   leftShoulder:(BOOL)leftShoulder
                  rightShoulder:(BOOL)rightShoulder
+                          plus:(BOOL)plus minus:(BOOL)minus
+                            up:(BOOL)up down:(BOOL)down
+                          left:(BOOL)left right:(BOOL)right
                         stickX:(double)stickX stickY:(double)stickY
                         rightX:(double)rightX rightY:(double)rightY;
 @end

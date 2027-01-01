@@ -112,6 +112,25 @@ inline uint32_t PpcContextCoverage() {
   return m;
 }
 
+namespace detail {
+template <typename T, typename = void> struct HasMsr : std::false_type {};
+template <typename T>
+struct HasMsr<T, std::void_t<decltype(std::declval<T&>().msr)>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasFpscr : std::false_type {};
+template <typename T>
+struct HasFpscr<T, std::void_t<decltype(std::declval<T&>().fpscr)>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasGqr : std::false_type {};
+template <typename T>
+struct HasGqr<T, std::void_t<decltype(std::declval<T&>().gqr[0])>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasSprg : std::false_type {};
+template <typename T>
+struct HasSprg<T, std::void_t<decltype(std::declval<T&>().sprg[0])>>
+    : std::true_type {};
+}  // namespace detail
+
 template <typename T>
 inline T ToPpcContext(const CpuContext& c) {
   T t{};
@@ -123,7 +142,7 @@ inline T ToPpcContext(const CpuContext& c) {
   if constexpr (detail::HasF64<T>::value) {
     for (int i = 0; i < 32; i++) {
       t.f[i].f64 = c.fpr[i];
-      if constexpr (detail::HasPs1<T>::value) t.f[i].ps1 = c.fpr[i];
+      if constexpr (detail::HasPs1<T>::value) t.f[i].ps1 = c.fpr_ps1[i];
     }
   } else if constexpr (detail::HasF<T>::value) {
     for (int i = 0; i < 32; i++) t.f[i] = c.fpr[i];
@@ -147,6 +166,12 @@ inline T ToPpcContext(const CpuContext& c) {
   } else if constexpr (detail::HasXer<T>::value) {
     t.xer = c.xer;
   }
+  if constexpr (detail::HasMsr<T>::value) t.msr = c.msr;
+  if constexpr (detail::HasFpscr<T>::value) t.fpscr = c.fpscr;
+  if constexpr (detail::HasGqr<T>::value)
+    for (int i = 0; i < 8; i++) t.gqr[i] = c.gqr[i];
+  if constexpr (detail::HasSprg<T>::value)
+    for (int i = 0; i < 4; i++) t.sprg[i] = c.sprg[i];
   return t;
 }
 
@@ -158,7 +183,11 @@ inline void FromPpcContext(const T& t, CpuContext& c) {
     for (int i = 0; i < 32; i++) c.gpr[i] = (uint32_t)t.gpr[i];
   }
   if constexpr (detail::HasF64<T>::value) {
-    for (int i = 0; i < 32; i++) c.fpr[i] = (double)t.f[i].f64;
+    for (int i = 0; i < 32; i++) {
+      c.fpr[i] = (double)t.f[i].f64;
+      if constexpr (detail::HasPs1<T>::value)
+        c.fpr_ps1[i] = (double)t.f[i].ps1;
+    }
   } else if constexpr (detail::HasF<T>::value) {
     for (int i = 0; i < 32; i++) c.fpr[i] = (double)t.f[i];
   } else if constexpr (detail::HasFpr<T>::value) {
@@ -183,6 +212,12 @@ inline void FromPpcContext(const T& t, CpuContext& c) {
   } else if constexpr (detail::HasXer<T>::value) {
     c.xer = (uint32_t)t.xer;
   }
+  if constexpr (detail::HasMsr<T>::value) c.msr = (uint32_t)t.msr;
+  if constexpr (detail::HasFpscr<T>::value) c.fpscr = (uint32_t)t.fpscr;
+  if constexpr (detail::HasGqr<T>::value)
+    for (int i = 0; i < 8; i++) c.gqr[i] = (uint32_t)t.gqr[i];
+  if constexpr (detail::HasSprg<T>::value)
+    for (int i = 0; i < 4; i++) c.sprg[i] = (uint32_t)t.sprg[i];
 }
 
 // One generated call through the bridge. Fn is the generated function

@@ -861,6 +861,11 @@ static gx_fifo_result gx_fifo_process_internal(
                 snap->target_format = (bp_value >> 4) & 0xfu;
                 if (snap->xfb_presentation)
                     state->xfb_present_pending = 1;
+                /* m37 ordered copy ring for the session. */
+                state->efb_copy_ring[state->efb_copy_ring_head %
+                                     GX_EFB_COPY_RING] = *snap;
+                state->efb_copy_ring_head++;
+                state->efb_copy_ring_total++;
             } else if (reg == 0x65) {
                 state->bp_tex_generation++;
                 /* TLUT load execute: dest TMEM offset (512-byte

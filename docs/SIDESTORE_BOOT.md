@@ -1,4 +1,4 @@
-# SideStore boot checklist + diagnostics (milestone 31)
+# SideStore boot checklist + diagnostics (milestone 37 final)
 
 Final flow: private Mac build linking generated code + adapter ->
 inject GameData/background/manifest -> SideStore -> boot test.
@@ -17,6 +17,15 @@ generated dir, GameData, or the private IPA anywhere.
       `tools/generate_adapter.py ... --force` with the same args.)
 - [ ] Public CI Mac build green first (placeholder IPA): proves
       Swift/Metal/ObjC++ compile. Fix errors from that log only.
+      Codemagic and GitHub Actions run identical parity steps
+      (static check, tool tests, host ctest, fiber asm, XcodeGen,
+      unsigned arm64 build, .app medieval-icon/launcher check, IPA
+      artifact) and are both manual-only; private GameData/artwork/
+      generated code never go to either. Default icon/background
+      are medieval crimson/gold; Gabe's injected
+      `Artwork/background.jpg|png` + `Artwork/icon.png` override
+      them, and verify refuses a white/missing icon before
+      SideStore.
 
 ## 1. Private Mac build (secure Mac Gabe controls only)
 
@@ -67,9 +76,10 @@ parallel jobs; do not split or drop functions).
       transfer; it contains GameData, never share/upload it).
 - [ ] SideStore: install `SonicAndTheBlackKnight.ipa`, trust the
       developer profile if iOS asks, keep SideStore refreshed.
-- [ ] Launch: medieval launcher appears, private background shows
-      (not gradient fallback), Settings self-test PASS, status
-      shows milestone 30+ and generated module non-placeholder.
+- [ ] Launch: medieval launcher appears, private background + icon
+      show (not gradient fallback / not white icon), Settings
+      self-test PASS, status
+      shows milestone 37 and generated module non-placeholder.
 - [ ] Play: status label shows honest boot stage. Record exactly:
       stage text, uncovered PC if shown, seconds to first frame,
       any crash (iOS crash log name/time), audio yes/no, touch
@@ -83,16 +93,16 @@ parallel jobs; do not split or drop functions).
    (`HookDiagnostics`: indirect_uncovered, last_uncovered_pc,
    mem_faults, mmio_faults, ovr_unimplemented +
    last_unimplemented_ovr_pc, os_panics/os_fatals).
-3. Title screen renders via Metal (not spike triangle).
+3. Title screen renders via real EFB/XFB Metal present (no demo triangle; blank medieval panel + detail counts if blocked).
 4. Menu navigation with touchscreen (+ controller if paired).
 5. Audio audible, saves create/load after relaunch.
 6. First level playable; FPS + thermals measured on device.
-Only after 6: any playable claim. Known counted gates that may
-stop boot earlier: guest thread fiber context switch
-(OSSave/Load/InitContext), interpreter fallback for
-non-recompiled code (HOME-menu RSO), KPADReadCore original call,
-unregistered Hollywood MMIO blocks, exact fres/frsqrte tables,
-WPAD speaker stream decode. Each is counted, none faked.
+Only after 6: any playable claim. m37 fixed: WGP width, IOS IPC (/dev/di|fs|es|stm), PI/IRQ
+delivery, PE drain, KPADReadCore, guest-thread OS contexts,
+boot clocks, texture re-upload, Metal depth/blend/scissor.
+Remaining counted gates: interpreter/RSO fallback, exact
+fres/frsqrte, WPAD speaker, DSP ucode/AX exactness, EFB YUV422
+guest write, paletted mips. Each counted, none faked.
 
 ## 4. Diagnostics to send back (no private contents)
 

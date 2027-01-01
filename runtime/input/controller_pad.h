@@ -32,6 +32,7 @@ inline PadState ControllerToPad(const ControllerInput& c,
   if (!c.connected) return p;
   if (c.a) p.buttons |= kBtnA;
   if (c.b || c.left_shoulder) p.buttons |= kBtnB;
+  if (c.left_shoulder) p.nunchuk_z = true;
   if (c.x) p.buttons |= kBtn1;
   if (c.y) p.buttons |= kBtn2;
   if (c.plus) p.buttons |= kBtnPlus;
@@ -49,7 +50,7 @@ inline PadState ControllerToPad(const ControllerInput& c,
   // Right-stick lean tilts the remote (upstream tilt mapping shape).
   p.accel_x = std::clamp(c.right_x, -1.0f, 1.0f) * 0.5f;
   p.accel_y = std::clamp(c.right_y, -1.0f, 1.0f) * 0.5f;
-  if (c.swing_pressed || c.right_shoulder) motion.Swing();
+  if (c.swing_pressed) motion.Swing();  // edge only (m35)
   return motion.Apply(p);
 }
 inline PadState MergePads(const PadState& touch, const PadState& pad) {
@@ -58,6 +59,8 @@ inline PadState MergePads(const PadState& touch, const PadState& pad) {
   PadState m;
   m.connected = true;
   m.buttons = touch.buttons | pad.buttons;
+  m.nunchuk_c = touch.nunchuk_c || pad.nunchuk_c;
+  m.nunchuk_z = touch.nunchuk_z || pad.nunchuk_z;
   float tm = touch.stick_x * touch.stick_x + touch.stick_y * touch.stick_y;
   float pm = pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y;
   const PadState& stick = pm >= tm ? pad : touch;
@@ -79,9 +82,15 @@ class MergedInputSource : public IInputSource {
   void SetController(const ControllerInput& c) { controller_ = c; }
   PadState Poll() override {
     polls++;
+    // m35: held swing must pulse once, not retrigger every frame.
+    // Touch swing is consumed once; controller right-shoulder is
+    // edge-detected here (Swift polls held state at 60Hz).
+    if (controller_.right_shoulder && !prev_right_shoulder_)
+      controller_.swing_pressed = true;
+    prev_right_shoulder_ = controller_.right_shoulder;
     PadState t = TouchToPad(touch_, touch_motion_);
     PadState c = ControllerToPad(controller_, pad_motion_);
-    touch_.swing = false;             // edge-triggered, consumed once
+    touch_.swing = false;
     controller_.swing_pressed = false;
     return MergePads(t, c);
   }
@@ -90,6 +99,7 @@ class MergedInputSource : public IInputSource {
  private:
   TouchInput touch_{};
   ControllerInput controller_{};
+  bool prev_right_shoulder_ = false;
   MotionSynth touch_motion_, pad_motion_;
 };
 }  // namespace bkr

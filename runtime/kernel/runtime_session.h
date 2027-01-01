@@ -21,11 +21,20 @@
 #include "boot_hle.h"
 #include "dol_loader.h"
 #include "../cpu/ppc_context_bridge.h"
+#include "../cpu/upstream_hooks.h"
+#include "../hw/hollywood.h"
+#include "../ios/ios_fs_di.h"
+#include "../ios/ios_hle.h"
+#include <cstring>
+#include <string>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 #include "vi_pacing.h"
 namespace bkr {
 struct SessionConfig {
   bool native60 = false;        // present every frame only if sustained
+  bool widescreen = true;       // launcher 16:9 vs 4:3 letterbox (m35)
   uint32_t internal_scale = 1;  // 1x-2x iPhone start (upstream PC: 3x)
   size_t step_budget = 100000;  // guest steps per frame, hard bound
 };
@@ -38,6 +47,24 @@ struct SessionStats {
   uint32_t dol_text_sections = 0, dol_data_sections = 0;
   uint64_t dol_bytes_loaded = 0, dol_bss_bytes = 0;
   uint32_t entry_pc = 0;
+  // m34 first-level gate diagnostics (counts only).
+  uint64_t di_reads = 0, di_bytes = 0, di_errors = 0;
+  uint64_t fs_reads = 0, fs_bytes = 0, save_reads = 0, save_writes = 0,
+           save_errors = 0;
+  uint64_t a_presses = 0, plus_presses = 0, buttons_held = 0;
+  uint64_t mmio_reads = 0, mmio_writes = 0, wgp_bytes = 0;
+  uint64_t ai_pcm_frames = 0, disc_files = 0, fst_bytes = 0;
+  double fps_ema = 0;  // measured RunFrame wall-interval rate (m35)
+  double present_fps_ema = 0;  // measured VI present interval rate
+  // m35 real-present + texture diagnostics (counts only).
+  uint64_t efb_copies = 0, efb_copy_rejected = 0;
+  uint64_t texture_uploads = 0, texture_upload_errors = 0;
+  uint32_t last_xfb_w = 0, last_xfb_h = 0;
+  // m37 diagnostics (counts only).
+  uint64_t ipc_requests = 0, ipc_errors = 0, ios_opens = 0;
+  uint64_t pe_tokens = 0, pe_finishes = 0;
+  uint64_t texture_invalidations = 0, texture_reuploads = 0;
+  uint64_t sampling_callbacks = 0, wpad_callbacks = 0;
 };
 class RuntimeSession {
  public:
@@ -49,7 +76,8 @@ class RuntimeSession {
                   const GeneratedManifest& gen,
                   const GeneratedModule& mod, DispatchTable& table,
                   void* metal_layer = nullptr,
-                  const uint8_t* dol = nullptr, size_t dol_size = 0) {
+                  const uint8_t* dol = nullptr, size_t dol_size = 0,
+                  const std::string& files_root = "") {
     if (ValidatePlatformServices(platform_) != kPlatformOk)
       return BootStage::kManifestInvalid;
     if (EvaluateBootEx(data, gen, table.size()) != BootStage::kReadyToBoot)
@@ -60,10 +88,27 @@ class RuntimeSession {
       return BootStage::kNoGeneratedCode;
     if (!PlanEfbXfb(640, 480, cfg_.internal_scale).valid)
       return BootStage::kManifestInvalid;
+    // m37 restart hygiene: stale hook callbacks/fibers, Hollywood
+    // regs, FIFO tex snapshots and uploaded-texture identities from
+    // a previous Play session must not leak into this one.
+    ResetHookSessionState();
+    ResetHookDiagnostics();
+    hollywood_.Reset();
+    gx_fifo_state_free(&fifo_state_);
     gx_fifo_state_init(&fifo_state_);
+    uploaded_textures_.clear();
+    texture_hashes_.clear();
+    efb_ring_seen_ = 0;
+    ai_remainder_.clear();
+    stats_ = SessionStats{};
+    di_err_seen_ = 0;
+    last_frame_t0_ = last_present_t0_ = 0;
+    prev_buttons_ = 0;
     saves_ = SaveContainer(platform_.documents_path);
     if (!saves_.EnsureDir()) return BootStage::kManifestInvalid;
+    saves_.CleanupOrphans();  // crashed-write .tmp, never real saves
     RendererConfig rc; rc.internal_scale = cfg_.internal_scale;
+    rc.widescreen = cfg_.widescreen;
     if (!platform_.video->Init(metal_layer, rc)) return BootStage::kManifestInvalid;
     if (!platform_.audio->Init(48000)) return BootStage::kManifestInvalid;
     // m33 real boot: load main.dol into guest arena, verify entry,
@@ -82,12 +127,78 @@ class RuntimeSession {
       stats_.dol_data_sections = ds.data_sections;
       stats_.dol_bytes_loaded = ds.bytes_loaded;
       stats_.dol_bss_bytes = ds.bss_bytes;
+      dol_max_end_ = ds.max_end;
     }
     SetGuestBase(memory_->arena_data());
+    // m35: FIFO guest-memory callbacks were never set, so indexed
+    // geometry, display lists, TLUT and texture decode all failed
+    // guest reads. Wire them to the masked arena (physical and
+    // cached/uncached aliases canonicalize in GuestMemory).
+    fifo_state_.guest_read = &RuntimeSession::GuestReadThunk;
+    fifo_state_.guest_write = &RuntimeSession::GuestWriteThunk;
+    fifo_state_.guest_user = this;
+    // m34: disc/DI/FS over injected GameData/files + synthesized FST
+    // installed in guest MEM1 with low-memory boot-info words, so the
+    // guest DVD library finds files when loading past title/menu.
+    if (!files_root.empty()) OpenDisc(files_root);
+    InstallBootInfo();
+    // m34: Hollywood MMIO + hook wiring (previously never connected:
+    // pad provider, MMIO bus, retrace all null in the real session).
+    hollywood_.on_fifo = [this](const uint8_t* d, size_t n) {
+      SubmitFifo(d, n);
+    };
+    hollywood_.on_di_read = [this](uint64_t off, uint32_t dst,
+                                   uint32_t len) {
+      return DiReadToGuest(off, dst, len);
+    };
+    hollywood_.on_ai_pcm = [this](uint32_t addr, uint32_t len) {
+      AiPcmFromGuest(addr, len);
+    };
+    hollywood_.on_di_id = [this](uint32_t dst, uint32_t len) {
+      if (!memory_ || len < 8) return false;
+      bool ok = memory_->write_bytes(dst, "RENE8P01", 8);
+      if (ok && len > 8) {
+        std::vector<uint8_t> zero(len - 8, 0);
+        ok = memory_->write_bytes(dst + 8, zero.data(), zero.size());
+      }
+      return ok;
+    };
+    // m37 IOS IPC service + PI IRQ + ARAM guest access.
+    ios_.mem = memory_.get();
+    ios_.disc = disc_open_ ? &disc_ : nullptr;
+    ios_.saves = &saves_;
+    ios_.di_read = [this](uint64_t off, uint32_t dst, uint32_t len) {
+      return DiReadToGuest(off, dst, len);
+    };
+    ios_.Reset();
+    hollywood_.on_ipc = [this](uint32_t req) {
+      int32_t r = ios_.Service(req);
+      stats_.ipc_requests++;
+      if (r < 0) stats_.ipc_errors++;
+      stats_.ios_opens = ios_.stats.opens;
+      stats_.save_reads = ios_.stats.fs_reads;
+      stats_.save_writes = ios_.stats.fs_writes;
+      return r;
+    };
+    hollywood_.on_irq = [](bool pending) { SetIrqPending(pending); };
+    hollywood_.on_guest_read = [this](uint32_t a, uint8_t* d, size_t n) {
+      return memory_ && memory_->read_bytes(a, d, n);
+    };
+    hollywood_.on_guest_write = [this](uint32_t a, const uint8_t* d,
+                                       size_t n) {
+      return memory_ && memory_->write_bytes(a, d, n);
+    };
+    hollywood_.RegisterInto(mmio_);
+    SetMmioBus(&mmio_);
+    SetPadProvider([this]() { return current_pad_; });
+    SetRetraceCount(0);
+    // Guest self-clocking retrace while blocked in a generated call.
+    SetGuestClock(true, [this]() { hollywood_.BumpRetrace(); });
     table_ = &table; ctx_ = CpuContext{}; ctx_.pc = mod.entry_pc;
     stats_.entry_pc = mod.entry_pc;
     ctx_.gpr[1] = 0x817FFF00u;  // MEM1 top stack (16B aligned-ish)
     ctx_.lr = 0;
+    ctx_.msr = 0xB032u;  // EE|FP|ME|IR|DR|RI like boot ROM handoff
     ctx_.running = true; started_ = true;
     wpad_callbacks_.QueueConnect(); wpad_callbacks_.QueueExtension();
     return BootStage::kReadyToBoot;
@@ -119,8 +230,40 @@ class RuntimeSession {
     stats_.fifo_vertices += queue.total_vertices();
     stats_.fifo_dropped += vst.dropped_bad_range +
                             vst.dropped_nonfinite_triangles;
-    if (queue.size()) platform_.video->SubmitDrawQueue(queue);
-    else platform_.video->SubmitFIFO(data, size);
+    if (queue.size()) {
+      UploadQueueTextures(queue);
+      platform_.video->SubmitDrawQueue(queue);
+    } else platform_.video->SubmitFIFO(data, size);
+    // m35: BP 0x52 EFB->XFB copy trigger(s) in this chunk execute
+    // for real (encode queued draws to EFB, copy rect to XFB).
+    // Previously the snapshot was counted and ignored, so present
+    // had no XFB and the shell fell back to demo geometry.
+    // m37: execute EVERY EFB copy in the chunk in stream order
+    // (ring in Gabe gx_fifo); previously only efb_last_copy ran, so
+    // a multi-frame WGP flush lost intermediate copies/clears.
+    uint64_t ring_total = fifo_state_.efb_copy_ring_total;
+    uint64_t fresh = ring_total - efb_ring_seen_;
+    if (fresh > GX_EFB_COPY_RING) {
+      stats_.efb_copy_rejected += fresh - GX_EFB_COPY_RING;
+      fresh = GX_EFB_COPY_RING;
+    }
+    for (uint64_t i = ring_total - fresh; i < ring_total; i++) {
+      const gx_efb_copy_snapshot& snap =
+          fifo_state_.efb_copy_ring[i % GX_EFB_COPY_RING];
+      EfbCopyRequest req = PlanEfbCopy(
+          snap.sequence, snap.src_x, snap.src_y, snap.width,
+          snap.height, snap.dest_address, snap.dest_stride_bytes,
+          snap.clear_enable != 0, snap.clear_ar, snap.clear_gb);
+      if (req.valid && platform_.video->CopyEfbToXfb(req)) {
+        stats_.efb_copies++;
+        stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
+        gx_fifo_ack_xfb_presentation(&fifo_state_);
+      } else {
+        stats_.efb_copy_rejected++;
+      }
+    }
+    efb_ring_seen_ = ring_total;
+    DrainPeEvents();
     return true;
   }
   const gx_fifo_state& fifo_state() const { return fifo_state_; }
@@ -129,9 +272,26 @@ class RuntimeSession {
   bool RunFrame() {
     if (!started_) return false;
     platform_.video->BeginFrame();
+    uint64_t t0 = platform_.now_nanos();
     PadState pad = platform_.input->Poll(); stats_.input_polls++;
+    uint16_t edge = pad.buttons & ~prev_buttons_;
+    if (edge & kBtnA) stats_.a_presses++;
+    if (edge & kBtnPlus) stats_.plus_presses++;
+    prev_buttons_ = pad.buttons; stats_.buttons_held = pad.buttons;
+    current_pad_ = pad;
     last_wpad_ = PackWpad(pad, 0);
     wpad_callbacks_.Pump();
+    // m37: fire queued WPAD async + sampling callbacks into guest
+    // code each frame. Before this they only fired inside
+    // KPADReadCore, so connect/sampling-driven input never arrived
+    // for games that do not call KPAD every frame.
+    {
+      PPCContext ppc = ToPpcContext<PPCContext>(ctx_);
+      uint8_t* base = memory_ ? memory_->arena_data() : nullptr;
+      stats_.wpad_callbacks += PumpWpadCallbacks(ppc, base);
+      stats_.sampling_callbacks += FireSamplingCallback(ppc, base);
+      FromPpcContext(ppc, ctx_);
+    }
     bool covered = true;
     for (size_t i = 0; i < cfg_.step_budget; i++) {
       uint32_t before = ctx_.pc;
@@ -154,19 +314,309 @@ class RuntimeSession {
         stats_.audio_frames_48k += frames;
       }
     }
+    hollywood_.FlushFifo();
+    SyncHollywoodStats();
     stats_.frames++;
-    if (vi_.Advance()) { platform_.video->PresentXFB(); stats_.presents++; }
+    hollywood_.BumpRetrace();
+    SetRetraceCount((uint32_t)stats_.frames);
+    if (vi_.Advance()) {
+      platform_.video->PresentXFB(); stats_.presents++;
+      if (last_present_t0_ && t0 > last_present_t0_) {
+        double pfps = 1e9 / (double)(t0 - last_present_t0_);
+        if (pfps < 1000)
+          stats_.present_fps_ema = stats_.present_fps_ema == 0
+              ? pfps : stats_.present_fps_ema * 0.9 + pfps * 0.1;
+      }
+      last_present_t0_ = t0;
+    }
+    // m35 FPS fix: measure wall interval between RunFrame starts,
+    // not RunFrame duration (duration gave inflated fake FPS).
+    if (last_frame_t0_ && t0 > last_frame_t0_) {
+      double fps = 1e9 / (double)(t0 - last_frame_t0_);
+      if (fps < 1000)
+        stats_.fps_ema = stats_.fps_ema == 0 ? fps
+                                             : stats_.fps_ema * 0.9 + fps * 0.1;
+    }
+    last_frame_t0_ = t0;
     return covered;
   }
   void Shutdown() {
-    if (!started_) return;
-    platform_.audio->Shutdown(); platform_.video->Shutdown();
+    // m37: clean up even after a failed Start (backends/disc may
+    // already be initialized); previously Shutdown returned early
+    // and leaked them into the next Play attempt.
+    SetGuestClock(false, nullptr);
+    ios_.Reset();
+    if (platform_.audio) platform_.audio->Shutdown();
+    if (platform_.video) platform_.video->Shutdown();
+    fifo_state_.guest_read = nullptr; fifo_state_.guest_write = nullptr;
+    fifo_state_.guest_user = nullptr;
     gx_fifo_state_free(&fifo_state_);
+    uploaded_textures_.clear();
+    SetPadProvider(nullptr); SetMmioBus(nullptr);
+    ResetHookSessionState();
+    if (disc_open_) { wn_disc_fs_free(&disc_); disc_open_ = false; }
     SetGuestBase(nullptr);
     memory_.reset();
     started_ = false; ctx_.running = false;
   }
+  // m34 loading/save services (guest DI/FS + NAND save container).
+  bool disc_open() const { return disc_open_; }
+  wn_disc_fs* disc() { return disc_open_ ? &disc_ : nullptr; }
+  bool DiReadToGuest(uint64_t off, uint32_t dst, uint32_t len) {
+    if (!len) return true;
+    if (!disc_open_ || !memory_ || len > 64u * 1024 * 1024) {
+      stats_.di_errors++; return false;
+    }
+    std::vector<uint8_t> buf(len);
+    if (DiLowRead(&disc_, off, buf.data(), len) != kFsOk ||
+        !memory_->write_bytes(dst, buf.data(), len)) {
+      stats_.di_errors++; return false;
+    }
+    stats_.di_reads++; stats_.di_bytes += len;
+    InvalidateTextures();
+    return true;
+  }
+  int32_t FsReadFile(const std::string& guest_path, uint32_t dst,
+                     uint32_t len) {
+    FsFile f;
+    if (!disc_open_ || f.Open(&disc_, guest_path) != kFsOk) {
+      stats_.di_errors++; return kFsNotFound;
+    }
+    std::vector<uint8_t> buf(len);
+    int32_t got = f.Read(buf.data(), len);
+    f.Close();
+    if (got < 0 || !memory_->write_bytes(dst, buf.data(), (size_t)got)) {
+      stats_.di_errors++; return kFsInvalid;
+    }
+    stats_.fs_reads++; stats_.fs_bytes += (uint64_t)got;
+    InvalidateTextures();
+    return got;
+  }
+  bool SaveWrite(const std::string& name, const uint8_t* d, size_t n) {
+    bool ok = saves_.Write(name, d, n);
+    if (ok) stats_.save_writes++; else stats_.save_errors++;
+    return ok;
+  }
+  bool SaveRead(const std::string& name, std::vector<uint8_t>& out) {
+    bool ok = saves_.Read(name, out);
+    if (ok) stats_.save_reads++; else stats_.save_errors++;
+    return ok;
+  }
+  // Missing save dir/slot = NOT_FOUND probe, never fake empty success.
+  int32_t SaveProbe(uint32_t max_names, uint8_t* out, size_t cap,
+                    uint32_t* written) {
+    std::vector<std::string> names;
+    for (auto& e : saves_.List()) names.push_back(e.name);
+    return FsProbeSaveDir(saves_.EnsureDir(), names, max_names, out,
+                          cap, written);
+  }
+  const HollywoodStats& hollywood_stats() const {
+    return hollywood_.stats;
+  }
  private:
+  static int GuestReadThunk(void* user, uint32_t addr, uint8_t* out,
+                            size_t n) {
+    auto* self = (RuntimeSession*)user;
+    return self && self->memory_ &&
+                   self->memory_->read_bytes(addr, out, n)
+               ? 0 : -1;
+  }
+  static int GuestWriteThunk(void* user, uint32_t addr,
+                             const uint8_t* data, size_t n) {
+    auto* self = (RuntimeSession*)user;
+    return self && self->memory_ &&
+                   self->memory_->write_bytes(addr, data, n)
+               ? 0 : -1;
+  }
+  // m35: decode guest texels (Gabe gx_decode_rgba8 / TLUT bound
+  // decode) and upload each distinct plan once. Failures counted;
+  // the encoder white-fallbacks that map, never a wrong texture.
+  void InvalidateTextures() {
+    if (!uploaded_textures_.empty()) stats_.texture_invalidations++;
+    uploaded_textures_.clear();
+    texture_hashes_.clear();
+  }
+  // FNV-1a over level-0 guest texels: identity alone (addr/format/
+  // dims) cannot tell a level-load texture reuse from the old one.
+  uint64_t TextureContentHash(const TextureUploadPlan& plan) {
+    auto chain = PlanMipChain(plan);
+    if (chain.empty() || !memory_) return 0;
+    std::vector<uint8_t> src((size_t)chain[0].guest_bytes);
+    if (!memory_->read_bytes(plan.guest_address, src.data(), src.size()))
+      return 0;
+    uint64_t h = Fnv1a(src.data(), src.size());
+    return h ? h : 1;
+  }
+  void UploadQueueTextures(const DrawQueue& queue) {
+    std::unordered_set<uint64_t> seen_this_chunk;
+    for (const DrawCmd& cmd : queue.cmds()) {
+      for (unsigned map = 0; map < 8; map++) {
+        if (!(cmd.map_plan_mask & (1u << map))) continue;
+        const TextureUploadPlan& plan = cmd.map_texture_plans[map];
+        if (!plan.valid || seen_this_chunk.count(plan.texture_id))
+          continue;
+        seen_this_chunk.insert(plan.texture_id);
+        uint64_t hash = TextureContentHash(plan);
+        auto it = texture_hashes_.find(plan.texture_id);
+        if (uploaded_textures_.count(plan.texture_id) && hash &&
+            it != texture_hashes_.end() && it->second == hash)
+          continue;  // same identity, same texels: keep upload
+        bool reupload = uploaded_textures_.count(plan.texture_id) != 0;
+        if (UploadOneTexture(plan, map)) {
+          uploaded_textures_.insert(plan.texture_id);
+          if (hash) texture_hashes_[plan.texture_id] = hash;
+          if (reupload) stats_.texture_reuploads++;
+        }
+      }
+    }
+  }
+  // Drain Gabe gx_fifo PE token/finish events into Hollywood PI
+  // lines in stream order (m37; ring was never drained, so
+  // GXSetDrawDone/token callbacks never fired).
+  void DrainPeEvents() {
+    while (fifo_state_.pe_event_count) {
+      auto ev = fifo_state_.pe_events[fifo_state_.pe_event_head %
+                                      GX_PE_EVENT_CAPACITY];
+      fifo_state_.pe_event_head =
+          (fifo_state_.pe_event_head + 1) % GX_PE_EVENT_CAPACITY;
+      fifo_state_.pe_event_count--;
+      hollywood_.PeEvent(ev.is_token != 0, ev.token);
+      if (ev.is_token) stats_.pe_tokens++;
+      else stats_.pe_finishes++;
+    }
+  }
+  bool UploadOneTexture(const TextureUploadPlan& plan, unsigned map) {
+    auto chain = PlanMipChain(plan);
+    if (chain.empty() || !memory_) {
+      stats_.texture_upload_errors++; return false;
+    }
+    bool paletted = plan.format == GX_C4 || plan.format == GX_C8 ||
+                    plan.format == GX_C14X2;
+    // Paletted mip chains need per-level TLUT decode (not in Gabe's
+    // bound decoder); upload level 0 only rather than faking mips.
+    uint32_t levels = paletted ? 1 : plan.mip_levels;
+    TextureUploadPlan up = plan; up.mip_levels = levels;
+    std::vector<std::vector<uint8_t>> bufs(levels);
+    std::vector<const uint8_t*> ptrs(levels);
+    std::vector<size_t> lens(levels);
+    for (uint32_t i = 0; i < levels; i++) {
+      bufs[i].resize((size_t)chain[i].rgba_bytes);
+      bool ok = false;
+      if (paletted) {
+        size_t got = 0;
+        ok = gx_metal_decode_bound_texture(
+                 &fifo_state_, map, bufs[i].data(), bufs[i].size(),
+                 &got) == GX_TEX_DECODE_OK && got == bufs[i].size();
+      } else {
+        std::vector<uint8_t> src((size_t)chain[i].guest_bytes);
+        ok = memory_->read_bytes(
+                 plan.guest_address + (uint32_t)chain[i].guest_offset,
+                 src.data(), src.size()) &&
+             gx_decode_rgba8((gx_format)plan.format, chain[i].width,
+                             chain[i].height, src.data(), src.size(),
+                             bufs[i].data(), bufs[i].size()) == 0;
+      }
+      if (!ok) { stats_.texture_upload_errors++; return false; }
+      ptrs[i] = bufs[i].data(); lens[i] = bufs[i].size();
+    }
+    if (!platform_.video->UploadTexture(up, ptrs.data(), lens.data(),
+                                        levels)) {
+      stats_.texture_upload_errors++; return false;
+    }
+    stats_.texture_uploads++;
+    return true;
+  }
+  void OpenDisc(const std::string& root) {
+    std::memset(&disc_, 0, sizeof(disc_));
+    if (wn_disc_fs_init(&disc_, root.c_str()) != WN_DISC_OK) return;
+    if (wn_disc_fs_build_fst(&disc_) != WN_DISC_OK) {
+      wn_disc_fs_free(&disc_); return;
+    }
+    disc_open_ = true;
+    long n = wn_disc_fs_count_files(root.c_str());
+    stats_.disc_files = n > 0 ? (uint64_t)n : 0;
+  }
+  void InstallBootInfo() {
+    if (!memory_) return;
+    // Disc id + maker at 0x80000000, arena/FST words (GC/Wii low mem).
+    memory_->write_bytes(0x80000000u, "RENE8P01", 8);
+    // m37 low-memory words the SDK reads at OSInit: MEM1/MEM2 size
+    // and bus/core clocks. Zero clocks make OSGetTime conversions
+    // and DVD timeouts divide by zero / expire instantly.
+    memory_->st32(0x80000024u, 0x4000000u);   // MEM2 size 64MiB
+    memory_->st32(0x80000028u, 0x1800000u);   // MEM1 size 24MiB
+    memory_->st32(0x800000F0u, 0x1800000u);   // simulated MEM1 size
+    memory_->st32(0x800000F8u, 243000000u);   // __OSBusClock
+    memory_->st32(0x800000FCu, 729000000u);   // __OSCoreClock
+    uint32_t fst_addr = 0, fst_size = 0;
+    if (disc_open_) {
+      size_t sz = 0; const uint8_t* fst = wn_disc_fs_fst(&disc_, &sz, nullptr);
+      // FST high in MEM1 below the guest stack, but never over DOL
+      // sections/BSS (m37: fixed 0x81600000 could overwrite game
+      // data if the DOL extends that high).
+      uint32_t place = 0x81600000u;
+      if (dol_max_end_ >= place)
+        place = (dol_max_end_ + 31u) & ~31u;
+      if (fst && sz && sz < 0x100000 && place + sz < 0x817F0000u &&
+          memory_->write_bytes(place, fst, sz)) {
+        fst_addr = place; fst_size = (uint32_t)sz;
+        stats_.fst_bytes = sz;
+      }
+    }
+    memory_->st32(0x80000030u, fst_addr ? fst_addr + ((fst_size + 31) & ~31u)
+                                        : 0x80004000u);  // arena lo
+    memory_->st32(0x80000034u, 0x817F0000u);             // arena hi
+    memory_->st32(0x80000038u, fst_addr);                // FST addr
+    memory_->st32(0x8000003Cu, fst_size);                // FST size
+    memory_->st32(0x80000040u, fst_size);                // FST max size
+  }
+  void AiPcmFromGuest(uint32_t addr, uint32_t len) {
+    if (!memory_ || len > 1024 * 1024) return;
+    std::vector<uint8_t> raw(len);
+    if (!memory_->read_bytes(addr, raw.data(), len)) return;
+    // m37: carry partial 32-byte DMA tails across transfers
+    // instead of dropping them (clicks / lost samples), and do
+    // not restart the SRC phase per transfer.
+    if (!ai_remainder_.empty()) {
+      raw.insert(raw.begin(), ai_remainder_.begin(),
+                 ai_remainder_.end());
+      ai_remainder_.clear();
+    }
+    size_t usable = raw.size() & ~size_t(31);
+    if (usable < raw.size()) {
+      ai_remainder_.assign(raw.begin() + (ptrdiff_t)usable, raw.end());
+      raw.resize(usable);
+      len = (uint32_t)usable;
+      if (!len) return;
+    }
+    // BE s16 stereo 32kHz -> SRC 48k via AiPipeline 8-frame blocks.
+    size_t frames32 = len / 4;
+    std::vector<int16_t> in(frames32 * 2);
+    for (size_t i = 0; i < frames32 * 2; i++)
+      in[i] = (int16_t)((raw[i * 2] << 8) | raw[i * 2 + 1]);
+    if (!ai_pipe_.dma.playing)
+      ai_pipe_.dma.Start(addr, (uint32_t)(frames32 / 8));
+    else
+      ai_pipe_.dma.remaining_blocks += (uint32_t)(frames32 / 8);
+    int16_t out[12 * 2];
+    for (size_t f = 0; f + 8 <= frames32; f += 8) {
+      size_t got = ai_pipe_.StepBlock(&in[f * 2], out, 12);
+      if (got) {
+        platform_.audio->PushStereo(out, got);
+        stats_.ai_pcm_frames += got;
+        stats_.audio_frames_48k += got;
+      }
+    }
+  }
+  void SyncHollywoodStats() {
+    stats_.mmio_reads = hollywood_.stats.reads;
+    stats_.mmio_writes = hollywood_.stats.writes;
+    stats_.wgp_bytes = hollywood_.stats.wgp_bytes;
+    if (hollywood_.stats.di_errors > di_err_seen_) {
+      stats_.di_errors += hollywood_.stats.di_errors - di_err_seen_;
+      di_err_seen_ = hollywood_.stats.di_errors;
+    }
+  }
   PlatformServices platform_; SessionConfig cfg_;
   HleTrapRegistry hle_; DispatchTable* table_ = nullptr;
   CpuContext ctx_; AxPipeline ax_; ViPacing vi_;
@@ -176,6 +626,17 @@ class RuntimeSession {
   std::unique_ptr<GuestMemory> memory_;
   DolError dol_error_ = DolError::kOk;
   SaveContainer saves_{""};
+  MmioBus mmio_; Hollywood hollywood_;
+  wn_disc_fs disc_{}; bool disc_open_ = false;
+  PadState current_pad_{}; uint16_t prev_buttons_ = 0;
+  AiPipeline ai_pipe_; uint64_t di_err_seen_ = 0;
+  uint64_t last_frame_t0_ = 0, last_present_t0_ = 0;
+  std::unordered_set<uint64_t> uploaded_textures_;
+  std::unordered_map<uint64_t, uint64_t> texture_hashes_;
+  uint64_t efb_ring_seen_ = 0;
+  uint32_t dol_max_end_ = 0;
+  std::vector<uint8_t> ai_remainder_;
+  IosHle ios_;
   std::vector<gx_vertex> scratch_;
   std::vector<gx_metal_vertex> transformed_;
   std::vector<gx_draw_record> records_;

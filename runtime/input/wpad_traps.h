@@ -35,7 +35,9 @@ inline void PutBe16(uint8_t* p, uint16_t v) { p[0]=v>>8; p[1]=v&0xFF; }
 inline void PackWpadData(const PadState& p, uint8_t out[kWpadDataSize]) {
   std::memset(out, 0, kWpadDataSize);
   if (!p.connected) { out[0x28] = 253; out[0x29] = (uint8_t)-1; return; }
-  PutBe16(out, p.buttons);
+  // WPADData buttons include Nunchuk C (0x4000) / Z (0x2000).
+  PutBe16(out, (uint16_t)(p.buttons | (p.nunchuk_c ? 0x4000 : 0) |
+                          (p.nunchuk_z ? 0x2000 : 0)));
   auto acc = [](float g) {
     if (!std::isfinite(g)) g = 0;
     return (int16_t)std::clamp(g * 100.0f, -400.0f, 400.0f);

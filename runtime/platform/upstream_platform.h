@@ -51,15 +51,53 @@ class CountingVideoBackend : public IVideoBackend {
   void SubmitDrawQueue(const DrawQueue& q) override {
     draw_queues++; queued_draws += q.size();
     queued_vertices += q.total_vertices();
+    pending_draws += q.size();
   }
-  void PresentXFB() override { presents++; }
+  bool UploadTexture(const TextureUploadPlan& plan,
+                     const uint8_t* const*, const size_t*,
+                     uint32_t levels) override {
+    if (!plan.valid || !levels) return false;
+    texture_uploads++; uploaded_levels += levels;
+    last_texture_id = plan.texture_id;
+    return true;
+  }
+  bool CopyEfbToXfb(const EfbCopyRequest& r) override {
+    if (!r.valid) { efb_copy_rejected++; return false; }
+    efb_copies++; xfb_valid = true;
+    last_xfb_w = r.width; last_xfb_h = r.height;
+    pending_draws = 0;  // encoded into EFB by the copy
+    return true;
+  }
+  void PresentXFB() override {
+    presents++;
+    switch (DecidePresent(xfb_valid, pending_draws)) {
+      case PresentKind::kXfb: xfb_presents++; break;
+      case PresentKind::kFifoFallback:
+        fallback_presents++; pending_draws = 0; break;
+      case PresentKind::kBlankMedieval: blank_presents++; break;
+    }
+  }
   void Shutdown() override { initialized = false; }
   FrameStats stats() const override {
-    FrameStats s; s.frames_presented = presents; return s;
+    FrameStats s; s.frames_presented = presents;
+    s.texture_uploads = texture_uploads;
+    s.efb_copies = efb_copies; s.efb_copy_rejected = efb_copy_rejected;
+    s.xfb_presents = xfb_presents; s.blank_presents = blank_presents;
+    s.fallback_presents = fallback_presents;
+    s.last_xfb_w = last_xfb_w; s.last_xfb_h = last_xfb_h;
+    s.pending_draws = pending_draws;
+    return s;
   }
   RendererConfig cfg; bool initialized = false;
   uint64_t frames_begun = 0, fifo_bytes = 0, fifo_submits = 0, presents = 0;
   uint64_t draw_queues = 0, queued_draws = 0, queued_vertices = 0;
+  uint64_t texture_uploads = 0, uploaded_levels = 0;
+  uint64_t last_texture_id = 0;
+  uint64_t efb_copies = 0, efb_copy_rejected = 0, xfb_presents = 0;
+  uint64_t blank_presents = 0, fallback_presents = 0;
+  uint64_t pending_draws = 0;
+  uint32_t last_xfb_w = 0, last_xfb_h = 0;
+  bool xfb_valid = false;
 };
 // Host/test input: scripted pad states, last one repeats.
 class ScriptedInput : public IInputSource {

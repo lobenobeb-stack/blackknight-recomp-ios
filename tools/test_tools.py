@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
 """Synthetic tests for inject_private.py (no game data)."""
-import hashlib, json, pathlib, struct, subprocess, sys, tempfile, zipfile
+import hashlib, json, pathlib, struct, subprocess, sys, tempfile, zipfile, zlib
 root = pathlib.Path(__file__).resolve().parent
+
+def make_png(w, h, rgb):
+    def chunk(t, d):
+        return (struct.pack(">I", len(d)) + t + d
+                + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF))
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+MEDIEVAL_PNG = make_png(180, 180, (115, 8, 20))   # crimson, not white
+WHITE_PNG = make_png(180, 180, (255, 255, 255))
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+ARM64_EXE = b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"x" * 64
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
     ipa = td / "in.ipa"
@@ -11,7 +25,7 @@ with tempfile.TemporaryDirectory() as td:
     priv = td / "priv"; (priv / "GameData").mkdir(parents=True)
     (priv / "Artwork").mkdir()
     dol = b"SYNTHETIC-DOL"; (priv / "GameData/main.dol").write_bytes(dol)
-    (priv / "Artwork/background.jpg").write_bytes(b"jpg")
+    (priv / "Artwork/background.jpg").write_bytes(JPEG)
     man = {"game_id": "RENE8P", "entry_pc": 0x80003000,
            "function_count": 30000, "placeholder": False,
            "dol_sha256": hashlib.sha256(dol).hexdigest(),
@@ -268,7 +282,7 @@ with tempfile.TemporaryDirectory() as td:
     # Reuse injection flow to make a valid private IPA, then verify.
     ipa = td / "clean.ipa"
     with zipfile.ZipFile(ipa, "w") as z:
-        z.writestr("Payload/Test.app/Test", b"\xcf\xfa\xed\xfe" + b"x" * 64)
+        z.writestr("Payload/Test.app/Test", ARM64_EXE)
         import plistlib as _pl
         z.writestr("Payload/Test.app/Info.plist", _pl.dumps(
             {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
@@ -276,8 +290,8 @@ with tempfile.TemporaryDirectory() as td:
     priv = td / "priv"; (priv / "GameData").mkdir(parents=True)
     (priv / "Artwork").mkdir()
     dol = b"SYNTHETIC-DOL"; (priv / "GameData/main.dol").write_bytes(dol)
-    (priv / "Artwork/background.jpg").write_bytes(b"jpg")
-    (priv / "Artwork/icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
+    (priv / "Artwork/background.jpg").write_bytes(JPEG)
+    (priv / "Artwork/icon.png").write_bytes(MEDIEVAL_PNG)
     man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
            "function_count": 28819, "placeholder": False,
            "dol_sha256": hashlib.sha256(dol).hexdigest(),
@@ -323,3 +337,87 @@ with tempfile.TemporaryDirectory() as td:
     r = subprocess.run(spec, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 print("test_tools verify/private ok")
+
+# --- final pass: white/missing icon refusal, canonical artwork ---
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    import plistlib as _pl
+    def clean_ipa(path, with_icon=True):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Payload/Test.app/Test", ARM64_EXE)
+            z.writestr("Payload/Test.app/Info.plist", _pl.dumps(
+                {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+                 "CFBundleExecutable": "Test",
+                 "CFBundleIcons": {"CFBundlePrimaryIcon": {
+                     "CFBundleIconFiles": ["AppIcon60x60"],
+                     "CFBundleIconName": "AppIcon"}}}))
+            if with_icon:
+                z.writestr("Payload/Test.app/AppIcon60x60@2x.png",
+                           MEDIEVAL_PNG)
+                z.writestr("Payload/Test.app/AppIcon60x60@3x.png",
+                           MEDIEVAL_PNG)
+    def make_priv(name, icon=None, bg_name="Background.JPG",
+                  extra=None):
+        priv = td / name; (priv / "GameData").mkdir(parents=True)
+        (priv / "Artwork").mkdir()
+        dol = b"SYNTHETIC-DOL"
+        (priv / "GameData/main.dol").write_bytes(dol)
+        if bg_name:
+            (priv / "Artwork" / bg_name).write_bytes(JPEG)
+        if icon is not None:
+            (priv / "Artwork/icon.png").write_bytes(icon)
+        if extra:
+            (priv / extra).write_bytes(b"x")
+        man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
+               "function_count": 28819, "placeholder": False,
+               "dol_sha256": hashlib.sha256(dol).hexdigest(),
+               "generated_sha256": "b" * 64}
+        (priv / "manifest.json").write_text(json.dumps(man))
+        return priv
+    def run(tool, *args):
+        return subprocess.run([sys.executable, str(root / tool), *args],
+                              capture_output=True, text=True)
+    clean = td / "clean.ipa"; clean_ipa(clean)
+    # Canonicalisation: Background.JPG -> Artwork/background.jpg,
+    # Gabe icon swaps loose AppIcons + plist drops catalog name.
+    priv = make_priv("priv1", icon=MEDIEVAL_PNG)
+    out = td / "out1.ipa"
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        plist = _pl.loads(z.read("Payload/Test.app/Info.plist"))
+    assert "Payload/Test.app/Artwork/background.jpg" in names
+    assert "Payload/Test.app/Artwork/Background.JPG" not in names
+    assert "CFBundleIconName" not in plist["CFBundleIcons"]["CFBundlePrimaryIcon"]
+    r = run("verify_injection.py", "--ipa", str(out), "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["executable_arm64"] is True
+    # White Gabe icon refused at injection, no output left behind.
+    priv = make_priv("priv2", icon=WHITE_PNG)
+    out2 = td / "out2.ipa"
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out2))
+    assert r.returncode != 0 and "white" in r.stderr and not out2.exists()
+    # Disc image in GameData refused.
+    priv = make_priv("priv3", extra="GameData/game.iso")
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(td / "out3.ipa"))
+    assert r.returncode != 0 and "disc image" in r.stderr
+    # Verify refuses white loose icon and missing icon outright.
+    for name, icon in (("white", WHITE_PNG), ("missing", None)):
+        bad = td / f"{name}.ipa"
+        with zipfile.ZipFile(out) as zin, \
+                zipfile.ZipFile(bad, "w") as zout:
+            for item in zin.infolist():
+                if "AppIcon60x60" in item.filename:
+                    if icon is not None:
+                        zout.writestr(item.filename, icon)
+                    continue
+                zout.writestr(item, zin.read(item.filename))
+        r = run("verify_injection.py", "--ipa", str(bad), "--json")
+        assert r.returncode != 0, name
+        assert any("white" in e or "icon" in e.lower()
+                   for e in json.loads(r.stdout)["errors"]), name
+print("test_tools icon/canonical ok")

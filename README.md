@@ -1,8 +1,13 @@
-# BlackKnightRecomp iOS — milestones 0-5
+# BlackKnightRecomp iOS — milestone 37 (final audit)
 
-**Status: NOT playable. No game code, no game data, nothing phone-tested yet.**
-This is the spike skeleton from `BlackKnightRecomp-iOS-Plan.md`: it proves the
-three iOS platform unknowns before forking the full runtime.
+**Status: NOT playable yet, no first-level proof. Gabe reports launcher +
+title/menu booting on iPhone; first level does not load yet.**
+Standalone native port (no emulator, no ISO importer): medieval launcher,
+real GX FIFO -> EFB -> BP copy -> XFB -> Metal present (no demo triangle),
+touch/controller WPAD, AX/AI audio, saves, DI/disc loading. Private game
+data + generated code are injected/linked locally only, never in this repo.
+See `docs/STATUS.md` for the honest milestone-by-milestone state and
+`docs/DOLPHINIOS_PATTERNS.md` for DolphiniOS patterns adapted/rejected.
 
 ## What's here
 - `runtime/platform/ios/fiber_arm64.S` + `fiber.{h,cpp}` — AAPCS64 fiber
@@ -11,16 +16,26 @@ three iOS platform unknowns before forking the full runtime.
 - `runtime/kernel/guest_memory.h` — masked guest-memory arena
   (`ea & 0x3FFFFFFF`, MEM1 24 MiB + MEM2 64 MiB in 320 MiB arena),
   big-endian `ld*/st*` helpers, MMIO/locked-cache faults.
-- `runtime/gx/msl_emitter.{h,cpp}` — MSL shader emitter stub (VSKey/PSKey,
-  TEV stage count, alpha test). Exact TEV semantics land in milestone 3.
-- `runtime/gx/metal_renderer.{h,mm}` — Metal backend skeleton
-  (device/queue/CAMetalLayer clear+present). Draw path is milestone 3.
+- `runtime/gx/msl_emitter.{h,cpp}` — MSL shader emitter (TEV combiner,
+  alpha test, fog) feeding the Metal pipeline cache.
+- `runtime/gx/metal_renderer.{h,mm}` — Metal backend: FIFO draws ->
+  EFB, BP copy -> XFB, letterboxed present (blank medieval clear when
+  nothing copied yet; no demo triangle).
 - `runtime/platform/ios/ios_platform.{h,mm}` — Documents/Bundle paths,
   `mach_absolute_time`, mmap fiber stacks with guard page.
-- `ios/` — SwiftUI spike shell (landscape, Metal triangle, runtime MSL
-  compile), XcodeGen spec, bundle `com.gabe.blackknightrecomp`, min iOS 15.
-- CI: `.github/workflows/ios.yml` + `codemagic.yaml` — host tests, ARM64 asm
-  check, unsigned IPA artifact. Manual trigger only.
+- `ios/` — SwiftUI medieval launcher + GameMetalView real EFB/XFB present
+  surface (blank medieval panel when boot blocked, never demo geometry),
+  XcodeGen spec, bundle `com.gabe.blackknightrecomp`, min iOS 15.
+- CI: `.github/workflows/ios.yml` + `codemagic.yaml` — identical parity
+  steps: static check, tool tests, host ctest, ARM64 fiber asm check,
+  XcodeGen, unsigned arm64 build, .app verification (medieval
+  crimson/gold icon files + Assets.car + Info.plist CFBundleIcons +
+  launcher strings in the executable; white/missing icon fails CI),
+  unsigned IPA artifact. Manual trigger only on both (Codemagic
+  `events: []`, Actions `workflow_dispatch`); no paid minutes without
+  Gabe asking. Default launcher/background/icon are medieval
+  crimson/gold; Gabe's injected `Artwork/background.jpg|png` +
+  `Artwork/icon.png` override them in his private build only.
 
 ## Tests (host)
 ```sh
@@ -37,8 +52,9 @@ clang --target=arm64-apple-ios15.0 -c runtime/platform/ios/fiber_arm64.S -o /tmp
   GPL-2.0-or-later. Adapted files get per-file notices + modification marks.
 
 ## Next
-1. Gabe pushes this as a **private** repo, runs iOS workflow, SideStore-tests
-   the unsigned spike IPA (triangle + "not playable" label = success).
+1. Push, run Codemagic/Actions, inject private GameData/artwork/manifest
+   locally, SideStore-test: medieval launcher + guest title/menu via
+   EFB/XFB present (blank panel + diagnostics if boot is blocked).
 2. Adapt upstream runtime USA-only under GPL; generated-code privacy
    decision before generated sources transit to CI (plan step 2).
 
@@ -95,7 +111,7 @@ and its inherited bug tail are ours.
 Still NOT playable: no adapted upstream runtime, no generated code, no
 game data in this build, no CI run or SideStore phone test yet. Next
 gate is unchanged: private-repo push -> iOS workflow -> SideStore test
-(launcher + spike triangle + self-test PASS = success), then generated-
+(launcher + self-test PASS = success), then generated-
 code privacy route + upstream adaptation toward first level.
 
 ## Milestone 5 (2026-12-31) — upstream adaptation slice

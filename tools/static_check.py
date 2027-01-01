@@ -91,8 +91,6 @@ chk("fileImporter" not in launcher and "documentPicker" not in launcher,
 inject = (root / "tools/inject_private.py").read_text()
 chk("Artwork" in inject and "icon.png" in inject and "CFBundleIconFiles" in inject,
     "inject_private must swap in Gabe icon + patch plist")
-if errs:
-    print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m33: DOL loader + session guest-base wiring, bridge passes real bytes.
 chk((root / "runtime/kernel/dol_loader.h").exists(), "dol_loader.h missing")
 sess = (root / "runtime/kernel/runtime_session.h").read_text()
@@ -100,4 +98,173 @@ for needle in ("LoadDol", "SetGuestBase", "kDolLoadFailed"):
     chk(needle in sess, f"runtime_session missing {needle}")
 chk("main.dol" in bridge_mm and "DolErrorName" in bridge_mm,
     "bridge must pass injected main.dol bytes to session")
-print("static_check ok (m33)")
+# m34: first-level gate wiring (Hollywood MMIO, disc/DI, pad, +/dpad).
+chk((root / "runtime/hw/hollywood.h").exists(), "hollywood.h missing")
+for needle in ("SetPadProvider", "SetMmioBus", "SetRetraceCount",
+               "OpenDisc", "InstallBootInfo", "DiReadToGuest",
+               "SaveProbe", "fps_ema", "plus_presses"):
+    chk(needle in sess, f"runtime_session missing {needle}")
+touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
+for needle in ("PLUS", "MINUS", "UP", "DOWN", "+ START"):
+    chk(needle in touch, f"TouchControlsView missing {needle}")
+chk("buttonMenu" in launcher and "dpad" in launcher,
+    "controller menu/dpad not fed")
+chk("GameData" in bridge_mm and "files" in bridge_mm and
+    "fps_ema" in bridge_mm, "bridge disc/FPS detail missing")
+# m35: real EFB/XFB present, NO demo triangle/spike anywhere in app.
+chk(not (root / "ios/BlackKnightRecompIOS/MetalSpikeView.swift").exists(),
+    "MetalSpikeView.swift must be deleted (no triangle demo)")
+game_view = (root / "ios/BlackKnightRecompIOS/GameMetalView.swift").read_text()
+for needle in ("GameMetalView", "tickPlayFrame", "blank medieval"):
+    chk(needle in game_view, f"GameMetalView missing {needle}")
+for swift in (root / "ios/BlackKnightRecompIOS").glob("*.swift"):
+    text = swift.read_text()
+    for banned in ("spike_vertex", "spike_fragment", "MetalSpikeView",
+                   "drawPrimitives(type: .triangle"):
+        chk(banned not in text, f"{swift.name}: demo geometry {banned}")
+renderer = (root / "runtime/gx/metal_renderer.mm").read_text()
+for needle in ("CopyEfbToXfb", "efb_tex_", "xfb_tex_",
+               "DecidePresent", "Letterbox", "kBlankMedieval",
+               "EncodePendingToEfb"):
+    chk(needle in renderer, f"metal_renderer.mm missing {needle}")
+chk("pending_.clear()" not in renderer.split("BeginFrame")[1].split("}")[0],
+    "BeginFrame must not drop pending draws (original-30 pacing)")
+for needle in ("CopyEfbToXfb", "UploadQueueTextures", "guest_read",
+               "present_fps_ema", "efb_copies", "widescreen"):
+    chk(needle in sess, f"runtime_session missing {needle}")
+chk("widescreen" in launcher and "GameMetalView" in launcher,
+    "launcher must pass widescreen + use GameMetalView")
+chk("AVAudioSessionCategoryPlayback" in
+    (root / "runtime/audio/audio_out_ios.mm").read_text(),
+    "audio playback session category missing")
+# m36: DolphiniOS patterns (patterns only) -- Game Mode, pacer,
+# pause, thermal, audio recovery; still no JIT/importer/demo.
+chk((root / "docs/DOLPHINIOS_PATTERNS.md").exists(),
+    "DOLPHINIOS_PATTERNS.md missing")
+chk((root / "runtime/platform/ios_experience.h").exists(),
+    "ios_experience.h missing")
+for key in ("GCSupportsGameMode", "LSSupportsGameMode",
+            "CADisableMinimumFrameDurationOnPhone",
+            "UIRequiresFullScreen"):
+    chk(key in plist, f"Info.plist missing {key} (Game Mode/120Hz)")
+for needle in ("setPlayPaused", "setThermalState", "FramePacer",
+               "PolicyForThermal"):
+    chk(needle in bridge_mm, f"bridge missing {needle}")
+for needle in ("scenePhase", "showFps", "thermalState"):
+    chk(needle in launcher, f"launcher missing {needle}")
+audio = (root / "runtime/audio/audio_out_ios.mm").read_text()
+for needle in ("AVAudioSessionInterruptionNotification",
+               "AVAudioSessionRouteChangeNotification",
+               "AVAudioEngineConfigurationChangeNotification"):
+    chk(needle in audio, f"audio observer missing {needle}")
+game_view = (root / "ios/BlackKnightRecompIOS/GameMetalView.swift").read_text()
+chk("preferredFramesPerSecond = 60" in game_view,
+    "GameMetalView must pace at guest 60Hz")
+for swift in (root / "ios/BlackKnightRecompIOS").glob("*.swift"):
+    text = swift.read_text()
+    chk("fileImporter" not in text and "documentPicker" not in text,
+        f"{swift.name}: importer UI forbidden (standalone port)")
+# --- final pass: CI parity, source completeness, medieval icon ---
+ci_texts = {ci: (root / ci).read_text()
+            for ci in (".github/workflows/ios.yml", "codemagic.yaml")}
+for ci, text in ci_texts.items():
+    for needle in ("static_check.py", "test_tools.py", "ctest",
+                   "fiber_arm64.S", "xcodegen generate", "xcodebuild",
+                   "CODE_SIGNING_ALLOWED=NO", "grep -q arm64",
+                   "AppIcon60x60@2x.png", "AppIcon60x60@3x.png",
+                   "Assets.car", "CFBundleIcons", "BLACK KNIGHT",
+                   "Standalone native",
+                   "zip -qry BlackKnightRecompIOS-unsigned.ipa",
+                   "BlackKnightRecompIOS-unsigned.ipa"):
+        chk(needle in text, f"{ci}: parity step missing {needle}")
+    chk("private_build_mac" not in text and "GameData" not in text,
+        f"{ci}: private data/build must never run in CI")
+chk("events: []" in ci_texts["codemagic.yaml"],
+    "codemagic must stay manual-only (events: [])")
+chk("artifacts:" in ci_texts["codemagic.yaml"],
+    "codemagic IPA artifact missing")
+gh = ci_texts[".github/workflows/ios.yml"]
+chk("workflow_dispatch" in gh and "upload-artifact" in gh,
+    "GH workflow must be manual-only with IPA artifact")
+chk(not re.search(r"^\s+(push|pull_request|schedule):", gh, re.M),
+    "GH workflow must not auto-trigger (paid minutes)")
+# Every runtime/generated-placeholder compile source in app target.
+for src in sorted(list((root / "runtime").rglob("*"))
+                  + list((root / "generated_placeholder").rglob("*"))):
+    if src.suffix in (".cpp", ".mm", ".c", ".S"):
+        rel = "../" + src.relative_to(root).as_posix()
+        chk(f"- path: {rel}" in yml,
+            f"project.yml missing runtime source {rel}")
+for fw in ("Metal", "MetalKit", "QuartzCore", "AVFoundation",
+           "GameController"):
+    chk(f"{fw}.framework" in yml, f"project.yml missing {fw}.framework")
+chk("upstream_shim" in yml.split("HEADER_SEARCH_PATHS")[1].split("SWIFT_")[0]
+    and yml.index("upstream_shim") < yml.index('"$(SRCROOT)/../runtime"'),
+    "HEADER_SEARCH_PATHS must list shim before runtime")
+# Settings wiring: every launcher setting reaches Play/touch.
+for needle in ('@AppStorage("internalScale")', '@AppStorage("widescreen")',
+               '@AppStorage("fpsMode")', '@AppStorage("touchOpacity")',
+               '@AppStorage("leftHanded")', '@AppStorage("showFps")',
+               '@AppStorage("haptics")', "configurePlay(withScale: internalScale",
+               'native60: fpsMode == "native60"', "widescreen: widescreen",
+               "GameView(opacity: touchOpacity", "leftHanded: leftHanded",
+               "showFps: showFps", "haptics: haptics",
+               "TouchControlsView(opacity: opacity"):
+    chk(needle in launcher, f"launcher settings wiring missing {needle}")
+chk("onDisappear" in touch, "touch overlay must clear feed on exit")
+# Medieval default icon: real dims, decoded non-white (verify helper).
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "verify_injection", root / "tools/verify_injection.py")
+vi = importlib.util.module_from_spec(spec); spec.loader.exec_module(vi)
+for icon, dims in (("AppIcon60x60@2x.png", 120),
+                   ("AppIcon60x60@3x.png", 180),
+                   ("AppIcon76x76@2x.png", 152),
+                   ("AppIcon83.5x83.5@2x.png", 167)):
+    info = vi.png_info((root / "ios/BlackKnightRecompIOS" / icon).read_bytes())
+    chk(info is not None and info[0] == dims and info[1] == dims
+        and info[2] is not None and info[2] < 0.5,
+        f"default medieval {icon} wrong dims or white/blank: {info}")
+info = vi.png_info((root / "ios/BlackKnightRecompIOS/Assets.xcassets"
+                    "/AppIcon.appiconset/AppIcon1024.png").read_bytes())
+chk(info is not None and info[:2] == (1024, 1024) and info[2] < 0.5,
+    f"catalog medieval AppIcon1024 wrong/white: {info}")
+import json as _json
+contents = _json.loads((root / "ios/BlackKnightRecompIOS/Assets.xcassets"
+                        "/AppIcon.appiconset/Contents.json").read_text())
+chk(any(i.get("filename") == "AppIcon1024.png"
+        for i in contents.get("images", [])),
+    "AppIcon.appiconset Contents.json must reference AppIcon1024.png")
+# Injection/verify contract needles.
+verify = (root / "tools/verify_injection.py").read_text()
+for needle in ("png_info", "white/blank", "executable_arm64",
+               "PrivateManifest.json", "Artwork/background."):
+    chk(needle in verify, f"verify_injection missing {needle}")
+for needle in ("background.jpg", "PrivateManifest.json", "white/blank",
+               "os.replace", "disc image"):
+    chk(needle in inject, f"inject_private missing {needle}")
+# No triangle/JIT/importer/entitlements anywhere in app shell+spec.
+shell = launcher + touch + game_view + yml + str(plist)
+for banned in ("drawPrimitives(type: .triangle", "MetalSpikeView",
+               "fileImporter", "documentPicker", "get-task-allow",
+               "CODE_SIGN_ENTITLEMENTS"):
+    chk(banned not in shell, f"forbidden in app shell/spec: {banned}")
+# No private files anywhere in the repo tree (build dirs excluded).
+for p in root.rglob("*"):
+    parts = set(p.relative_to(root).parts)
+    if parts & {".git", "build", "build-dd", "__pycache__"}:
+        continue
+    if p.is_dir() and p.name in ("GameData", "Artwork", "PrivateGameData",
+                                 "PrivateArtwork", "generated"):
+        errs.append(f"private dir in repo: {p.relative_to(root)}")
+    if p.is_file() and (p.suffix.lower() in
+                        (".iso", ".wbfs", ".rvz", ".wia", ".gcm",
+                         ".ciso", ".dol", ".ipa")
+                        or p.name in ("manifest.json",
+                                      "PrivateManifest.json",
+                                      "project.private.yml",
+                                      "generated_adapter.cpp")):
+        errs.append(f"private file in repo: {p.relative_to(root)}")
+if errs:
+    print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
+print("static_check ok (m36+final)")

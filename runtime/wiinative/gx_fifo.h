@@ -190,6 +190,14 @@ typedef struct {
      * presentation flag (see gx_efb_copy_snapshot). */
     gx_efb_copy_snapshot efb_last_copy;
     int xfb_present_pending;
+    /* m37 ordered EFB-copy ring: session executes every copy in a
+     * chunk in stream order. efb_last_copy alone dropped all but
+     * the final copy when a 32KiB WGP flush contained several
+     * frames (clear-after-copy + partial rects applied wrongly). */
+#define GX_EFB_COPY_RING 16u
+    gx_efb_copy_snapshot efb_copy_ring[GX_EFB_COPY_RING];
+    unsigned efb_copy_ring_head;   /* next write slot */
+    uint64_t efb_copy_ring_total;  /* copies ever pushed */
     /* TEV register colors and konst colors share BP 0xE0-0xE7
      * (YAGCD BP list): bit 23 set selects konst K0-K3, clear
      * selects TEV regs prev/C0/C1/C2; each color is an RA/BG

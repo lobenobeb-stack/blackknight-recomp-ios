@@ -20,6 +20,7 @@ struct DolLoadStats {
   uint32_t text_sections = 0, data_sections = 0;
   uint64_t bytes_loaded = 0, bss_bytes = 0;
   uint32_t bss_addr = 0;
+  uint32_t max_end = 0;  // highest guest addr touched (FST placement)
 };
 enum class DolError {
   kOk, kTooSmall, kBadEntry, kSectionFileOverrun,
@@ -62,16 +63,21 @@ inline DolError LoadDol(GuestMemory& mem, const uint8_t* dol,
   uint32_t bss_size = DolBe32(dol + 0xDC);
   if (bss_size && !mem.valid_range(stats.bss_addr, bss_size))
     return DolError::kBssBadAddress;
+  // Zero BSS first (m37): if BSS overlaps a data section tail the
+  // loaded data must win, not be wiped by the BSS clear.
+  if (bss_size) {
+    uint8_t* p = mem.raw(stats.bss_addr);
+    std::memset(p, 0, bss_size);
+    stats.bss_bytes = bss_size;
+    if (stats.bss_addr + bss_size > stats.max_end)
+      stats.max_end = stats.bss_addr + bss_size;
+  }
   for (const Sec& s : secs) {
     if (!s.size) continue;
     if (!mem.write_bytes(s.addr, dol + s.off, s.size))
       return DolError::kSectionBadAddress;  // unreachable post-validate
     stats.bytes_loaded += s.size;
-  }
-  if (bss_size) {
-    uint8_t* p = mem.raw(stats.bss_addr);
-    std::memset(p, 0, bss_size);
-    stats.bss_bytes = bss_size;
+    if (s.addr + s.size > stats.max_end) stats.max_end = s.addr + s.size;
   }
   return DolError::kOk;
 }

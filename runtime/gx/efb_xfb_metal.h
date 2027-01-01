@@ -1,8 +1,14 @@
-// EFB/XFB -> Metal encoder plan (milestone 9). Pure/host-testable:
-// describes the textures the .mm encoder must allocate so the plan is
-// regression-tested on Linux; no Metal headers here. Source pixels
-// come from Gabe's WiiNative gx_softfb EFB/XFB snapshot (m8) until
-// the GX vertex loader feeds the encoder directly. GPL-2.0-only.
+// EFB/XFB -> Metal present plan (milestone 9, real present m35).
+// Pure/host-testable: describes the textures the .mm encoder must
+// allocate so the plan is regression-tested on Linux; no Metal
+// headers here. Hardware model (WiiBrew Hardware/GX Blitting
+// Processor; Dolphin GX present): FIFO draws render into the EFB,
+// BP copy-control 0x52 copies an EFB rect to the XFB in guest RAM
+// (RGB->YCbCr + optional clear), VI scans the XFB out. The Metal
+// backend mirrors that: draws -> EFB texture, copy -> XFB texture,
+// VI present -> drawable letterboxed. No demo geometry ever: with
+// no copy and no XFB yet, present is a blank medieval clear only.
+// GPL-2.0-only.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -65,5 +71,56 @@ inline PresentRect Letterbox(double draw_w, double draw_h,
   if (r.h > draw_h) { r.h = draw_h; r.w = draw_h * aspect; }
   r.x = (draw_w - r.w) / 2; r.y = (draw_h - r.h) / 2;
   return r;
+}
+// One BP 0x52 EFB->XFB copy trigger, decoded by Gabe's gx_fifo
+// snapshot (runtime/wiinative/gx_fifo.h gx_efb_copy_snapshot).
+struct EfbCopyRequest {
+  uint64_t sequence = 0;
+  uint32_t src_x = 0, src_y = 0, width = 0, height = 0;
+  uint32_t dest_address = 0;       // guest physical XFB (BP 0x4b<<5)
+  uint32_t dest_stride_bytes = 0;  // BP 0x4d << 5
+  bool clear_enable = false;       // BP 0x52 bit11
+  uint8_t clear_r = 0, clear_g = 0, clear_b = 0, clear_a = 255;
+  bool valid = false;
+};
+// Validate/clamp a copy rect against the 640x528 EFB. Rects fully
+// outside or empty are invalid (counted by caller, never presented
+// as a fake frame); partial rects clamp like gx_softfb_efb_copy.
+inline EfbCopyRequest PlanEfbCopy(uint64_t sequence, uint32_t src_x,
+                                  uint32_t src_y, uint32_t width,
+                                  uint32_t height,
+                                  uint32_t dest_address,
+                                  uint32_t dest_stride_bytes,
+                                  bool clear_enable, uint32_t clear_ar,
+                                  uint32_t clear_gb) {
+  EfbCopyRequest r;
+  r.sequence = sequence; r.src_x = src_x; r.src_y = src_y;
+  r.dest_address = dest_address;
+  r.dest_stride_bytes = dest_stride_bytes;
+  r.clear_enable = clear_enable;
+  // BP 0x4f clear AR, 0x50 clear GB (gx_softfb_efb_copy_to_guest).
+  r.clear_r = (uint8_t)(clear_ar & 0xffu);
+  r.clear_a = (uint8_t)((clear_ar >> 8) & 0xffu);
+  r.clear_g = (uint8_t)((clear_gb >> 8) & 0xffu);
+  r.clear_b = (uint8_t)(clear_gb & 0xffu);
+  if (!width || !height || src_x >= 640 || src_y >= 528) return r;
+  r.width = width > 640 - src_x ? 640 - src_x : width;
+  r.height = height > 528 - src_y ? 528 - src_y : height;
+  r.valid = r.width && r.height;
+  return r;
+}
+enum class PresentKind : uint8_t {
+  kBlankMedieval,  // no XFB yet: clear only, medieval panel explains
+  kXfb,            // VI scanout of the last EFB->XFB copy
+  kFifoFallback,   // draws queued but no copy seen: EFB -> present
+};
+// Present decision (m35): a real XFB always wins (VI scans it even
+// on frames with no new copy); queued FIFO draws with no copy yet
+// present from the EFB so a missed copy decode cannot black-screen
+// a booting title; otherwise blank. Never demo geometry.
+inline PresentKind DecidePresent(bool xfb_valid, uint64_t queued_draws) {
+  if (xfb_valid) return PresentKind::kXfb;
+  if (queued_draws) return PresentKind::kFifoFallback;
+  return PresentKind::kBlankMedieval;
 }
 }  // namespace bkr

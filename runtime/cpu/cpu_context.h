@@ -8,6 +8,12 @@
 namespace bkr {
 struct CpuContext {
   uint32_t gpr[32]{}; double fpr[32]{}; uint32_t pc=0, lr=0, ctr=0, cr=0, xer=0;
+  // m37: adapter thunks build a fresh PPCContext per generated
+  // call; without carrying these, msr/fpscr/GQR/SPRG and paired-
+  // single ps1 reset to 0 on every entry (EE off = IRQ delivery
+  // impossible, GQR quantisation wrong after first call).
+  double fpr_ps1[32]{};
+  uint32_t msr=0, fpscr=0, gqr[8]{}, sprg[4]{};
   bool running=false;
 };
 using GuestFn = void (*)(CpuContext&);

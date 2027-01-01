@@ -5,6 +5,7 @@
 #include "region.h"
 #include "gx/efb_xfb_metal.h"
 #include "platform/launcher_settings.h"
+#include "platform/ios_experience.h"
 #include "gx/vertex_loader.h"
 #include "kernel/boot_hle.h"
 #include "gx/texture_execution.h"
@@ -13,6 +14,7 @@
 #include "kernel/generated_manifest.h"
 #include "cpu/generated_link.h"
 #include "kernel/runtime_session.h"
+#include "hw/hollywood.h"
 #include "kernel/dol_loader.h"
 #include <vector>
 #include "cpu/ppc_context_bridge.h"
@@ -27,7 +29,7 @@
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS spike (milestone 33). Region %s. "
+      @"BlackKnightRecomp iOS (milestone 37, boot-to-first-level audit, real EFB/XFB present, no demo, no JIT needed). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
       bkr::kGameId, bkr::GeneratedDispatch().size()];
@@ -52,6 +54,17 @@
   // EFB/XFB plan + launcher settings seams (milestone 11).
   if (!bkr::PlanEfbXfb(640, 480, 1).valid) return NO;
   if (bkr::PlanEfbXfb(640, 480, 3).valid) return NO;
+  // Real present decision (m35): XFB > FIFO draws > blank, no demo.
+  if (bkr::DecidePresent(false, 0) != bkr::PresentKind::kBlankMedieval)
+    return NO;
+  if (bkr::DecidePresent(false, 3) != bkr::PresentKind::kFifoFallback)
+    return NO;
+  if (bkr::DecidePresent(true, 0) != bkr::PresentKind::kXfb) return NO;
+  auto copy = bkr::PlanEfbCopy(1, 0, 0, 640, 480, 0x100000, 1280,
+                               true, 0xFF00, 0x0000);
+  if (!copy.valid || copy.clear_r != 0 || copy.clear_a != 255) return NO;
+  if (bkr::PlanEfbCopy(2, 640, 0, 10, 10, 0, 0, false, 0, 0).valid)
+    return NO;
   auto s = bkr::SanitizeLauncherSettings(2, true, "native60", 0.85, false);
   if (bkr::TargetFps(s, false) != 30) return NO;
   // Vertex loader + boot/HLE seams (milestone 11).
@@ -188,8 +201,57 @@
     if (bkr::LoadDol(dm, dol.data(), dol.size(), ds) ==
         bkr::DolError::kOk) return NO;
   }
+  // m36 pacer + thermal policy (DolphiniOS patterns, no JIT).
+  {
+    bkr::FramePacer pacer;
+    if (pacer.Advance(1000000000ull) != 1) return NO;
+    if (pacer.Advance(1000000000ull + 16666666ull) != 1) return NO;
+    if (pacer.Advance(1000000000ull + 16666666ull + 1000000000ull) != 3)
+      return NO;
+    if (pacer.dropped_frames == 0) return NO;
+    pacer.SetPaused(true, 3000000000ull);
+    if (pacer.Advance(4000000000ull) != 0) return NO;
+    auto hot = bkr::PolicyForThermal(bkr::ThermalState::kSerious, false);
+    if (hot.internal_scale_cap != 1 || hot.allow_native60) return NO;
+    if (bkr::CappedScale(2, hot) != 1) return NO;
+  }
   if (!bkr::IsSafeSaveName("save.bin") || bkr::IsSafeSaveName("../x"))
     return NO;
+  // m37: width-aware WGP (st8 appends 1 FIFO byte, not 4), IPC
+  // mailbox distinct from CP, PI cause from device levels.
+  {
+    bkr::Hollywood hw;
+    bkr::MmioBus bus;
+    hw.RegisterInto(bus);
+    std::vector<uint8_t> fifo;
+    hw.on_fifo = [&](const uint8_t* d, size_t n) {
+      fifo.insert(fifo.end(), d, d + n);
+    };
+    uint32_t v = 0;
+    // st8 0x61 to WGP lane 0, st16 0x1234, st32 word.
+    if (!bus.Write(0xCC008000u, 0x61000000u, 1)) return NO;
+    if (!bus.Write(0xCC008000u, 0x12340000u, 2)) return NO;
+    if (!bus.Write(0xCC008000u, 0xDEADBEEFu, 4)) return NO;
+    hw.FlushFifo();
+    const uint8_t want[] = {0x61, 0x12, 0x34, 0xDE, 0xAD, 0xBE, 0xEF};
+    if (fifo.size() != sizeof(want) ||
+        std::memcmp(fifo.data(), want, sizeof(want)) != 0) return NO;
+    // IPC: send bit services request, ack+reply bits set.
+    int ipc_calls = 0;
+    hw.on_ipc = [&](uint32_t req) { ipc_calls++; return req == 0x8000 ? 0 : -101; };
+    if (!bus.Write(0xCD000000u, 0x8000u, 4)) return NO;
+    if (!bus.Write(0xCD000004u, 0x11u, 4)) return NO;  // X1 + IRQEN
+    if (!bus.Read(0xCD000004u, v, 4) || ipc_calls != 1) return NO;
+    if ((v & 0x0Au) != 0x0Au) return NO;  // Y1 ack + Y2 reply
+    // PI cause: IPC line asserted; mask gates pending.
+    if (!bus.Read(0xCC003000u, v, 4) || !(v & (1u << 14))) return NO;
+    if (hw.irq_pending()) return NO;  // mask still 0
+    if (!bus.Write(0xCC003004u, 1u << 14, 4)) return NO;
+    if (!hw.irq_pending()) return NO;
+    // CP status still drained, distinct from IPC MSG.
+    if (!bus.Read(0xCC000000u, v, 4) || v != 0) return NO;
+    if (!bus.Read(0xCD000000u, v, 4) || v != 0x8000u) return NO;
+  }
   return YES;
 }
 
@@ -203,7 +265,12 @@ struct PlayState {
   bkr::DispatchTable table;
   NSInteger scale = 1;
   BOOL native60 = NO;
+  BOOL widescreen = YES;
   BOOL running = NO;
+  BOOL paused = NO;
+  bkr::FramePacer pacer;
+  bkr::ThermalState thermal = bkr::ThermalState::kNominal;
+  BOOL lowPower = NO;
   NSString* stage = @"not started";
   NSString* detail = @"";
 };
@@ -222,9 +289,14 @@ NSString* StageName(bkr::BootStage s) {
 }
 }  // namespace
 
-+ (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60 {
-  Play().scale = scale == 2 ? 2 : 1;
-  Play().native60 = native60;
++ (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60
+                   widescreen:(BOOL)widescreen {
+  // Thermal cap (m36): serious heat / low power -> 1x + original
+  // 30 for this Play session, applied before EFB allocation.
+  auto policy = bkr::PolicyForThermal(Play().thermal, Play().lowPower);
+  Play().scale = (NSInteger)bkr::CappedScale(scale == 2 ? 2 : 1, policy);
+  Play().native60 = native60 && policy.allow_native60;
+  Play().widescreen = widescreen;
 }
 + (NSString *)attachLayer:(id)layer {
   PlayState& p = Play();
@@ -273,13 +345,16 @@ NSString* StageName(bkr::BootStage s) {
   bkr::SessionConfig cfg;
   cfg.internal_scale = (uint32_t)p.scale;
   cfg.native60 = p.native60;
+  cfg.widescreen = p.widescreen;
   p.session.reset(new bkr::RuntimeSession(plat, cfg));
   // m33: real DOL bytes from injected GameData (never imported).
   NSData* dol = [NSData dataWithContentsOfFile:
       [gd stringByAppendingPathComponent:@"main.dol"]];
+  NSString* filesRoot = [gd stringByAppendingPathComponent:@"files"];
   bkr::BootStage stage = p.session->Start(
       data, gen, mod, p.table, (__bridge void*)layer,
-      (const uint8_t*)dol.bytes, dol.length);
+      (const uint8_t*)dol.bytes, dol.length,
+      filesRoot.UTF8String ?: "");
   p.running = stage == bkr::BootStage::kReadyToBoot;
   p.stage = StageName(stage);
   // Honest next-step detail (m32): counts only, never file contents.
@@ -329,19 +404,78 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (NSString *)playStatusSummary { return Play().stage; }
 + (NSString *)playDetailSummary { return Play().detail; }
++ (void)setPlayPaused:(BOOL)paused {
+  PlayState& p = Play();
+  p.paused = paused;
+  p.pacer.SetPaused(paused, bkr::ios::MonotonicNanos());
+}
++ (void)setThermalState:(NSInteger)state lowPower:(BOOL)lowPower {
+  PlayState& p = Play();
+  p.thermal = state >= 3 ? bkr::ThermalState::kCritical
+            : state == 2 ? bkr::ThermalState::kSerious
+            : state == 1 ? bkr::ThermalState::kFair
+                         : bkr::ThermalState::kNominal;
+  p.lowPower = lowPower;
+}
 + (BOOL)tickPlayFrame {
   PlayState& p = Play();
   if (!p.running || !p.session) return NO;
-  BOOL covered = p.session->RunFrame() ? YES : NO;
+  if (p.paused) return YES;  // keep last XFB on screen, no clear
+  // 60Hz guest pacer (m36): 120Hz displays don't double-run the
+  // guest; hitches catch up at most 3 frames, drops counted.
+  uint32_t due = p.pacer.Advance(bkr::ios::MonotonicNanos());
+  if (due == 0) return YES;
+  BOOL covered = YES;
+  for (uint32_t i = 0; i < due; i++)
+    covered = p.session->RunFrame() ? covered : NO;
   const auto& st = p.session->stats();
+  const auto& hd = bkr::GetHookDiagnostics();
   p.detail = [NSString stringWithFormat:
-      @"frames %llu, guest steps %llu, FIFO draws %llu, "
-       "audio frames %llu, presents %llu, uncovered %llu.",
+      @"%.0f fps (present %.0f), frames %llu, steps %llu, FIFO "
+       "draws %llu (WGP %llu B), EFB copies %llu rej %llu, XFB "
+       "%ux%u, tex uploads %llu err %llu, presents %llu, audio "
+       "%llu, DI %llu reads/"
+       "%llu B err %llu, disc files %llu, FST %llu B, saves "
+       "r%llu/w%llu err %llu, A presses %llu, + presses %llu, "
+       "WPAD reads %llu, KPAD %llu, IPC %llu err %llu, PE tok "
+       "%llu fin %llu, IRQ %llu, MMIO r%llu/w%llu fault %llu, ovr "
+       "unimpl %llu (last 0x%08x), uncovered %llu.",
+      st.fps_ema, st.present_fps_ema,
       (unsigned long long)st.frames,
       (unsigned long long)st.guest_steps,
       (unsigned long long)st.fifo_draws,
-      (unsigned long long)st.audio_frames_48k,
+      (unsigned long long)st.wgp_bytes,
+      (unsigned long long)st.efb_copies,
+      (unsigned long long)st.efb_copy_rejected,
+      st.last_xfb_w, st.last_xfb_h,
+      (unsigned long long)st.texture_uploads,
+      (unsigned long long)st.texture_upload_errors,
       (unsigned long long)st.presents,
+      (unsigned long long)st.audio_frames_48k,
+      (unsigned long long)st.di_reads,
+      (unsigned long long)st.di_bytes,
+      (unsigned long long)st.di_errors,
+      (unsigned long long)st.disc_files,
+      (unsigned long long)st.fst_bytes,
+      (unsigned long long)st.save_reads,
+      (unsigned long long)st.save_writes,
+      (unsigned long long)st.save_errors,
+      (unsigned long long)st.a_presses,
+      (unsigned long long)st.plus_presses,
+      (unsigned long long)hd.wpad_reads,
+      (unsigned long long)hd.kpad_reads,
+      (unsigned long long)st.ipc_requests,
+      (unsigned long long)st.ipc_errors,
+      (unsigned long long)st.pe_tokens,
+      (unsigned long long)st.pe_finishes,
+      (unsigned long long)hd.irq_delivered,
+      (unsigned long long)st.mmio_reads,
+      (unsigned long long)st.mmio_writes,
+      (unsigned long long)hd.mmio_faults,
+      (unsigned long long)(hd.ovr_unimplemented >= hd.kpad_reads
+                               ? hd.ovr_unimplemented - hd.kpad_reads
+                               : 0),
+      hd.last_unimplemented_ovr_pc,
       (unsigned long long)st.uncovered_pcs];
   if (!covered) {
     p.stage = [NSString stringWithFormat:
@@ -354,13 +488,21 @@ NSString* StageName(bkr::BootStage s) {
   PlayState& p = Play();
   if (p.session) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
-  p.running = NO; p.stage = @"not started"; p.detail = @"";
+  p.running = NO; p.paused = NO;
+  p.pacer = bkr::FramePacer{};
+  p.stage = @"not started"; p.detail = @"";
 }
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
             swing:(BOOL)swing guard:(BOOL)guard
+             plus:(BOOL)plus minus:(BOOL)minus
+               up:(BOOL)up down:(BOOL)down
+             left:(BOOL)left right:(BOOL)right
            stickX:(double)stickX stickY:(double)stickY {
   bkr::TouchInput t;
   t.a = a; t.b = b; t.x = x; t.y = y; t.swing = swing; t.guard = guard;
+  t.plus = plus; t.minus = minus;
+  t.dpad_up = up; t.dpad_down = down; t.dpad_left = left;
+  t.dpad_right = right;
   t.stick_x = (float)stickX; t.stick_y = (float)stickY;
   Play().input.SetTouch(t);
 }
@@ -368,11 +510,17 @@ NSString* StageName(bkr::BootStage s) {
                              x:(BOOL)x y:(BOOL)y
                   leftShoulder:(BOOL)leftShoulder
                  rightShoulder:(BOOL)rightShoulder
+                          plus:(BOOL)plus minus:(BOOL)minus
+                            up:(BOOL)up down:(BOOL)down
+                          left:(BOOL)left right:(BOOL)right
                         stickX:(double)stickX stickY:(double)stickY
                         rightX:(double)rightX rightY:(double)rightY {
   bkr::ControllerInput c;
   c.connected = connected; c.a = a; c.b = b; c.x = x; c.y = y;
   c.left_shoulder = leftShoulder; c.right_shoulder = rightShoulder;
+  c.plus = plus; c.minus = minus;
+  c.dpad_up = up; c.dpad_down = down; c.dpad_left = left;
+  c.dpad_right = right;
   c.stick_x = (float)stickX; c.stick_y = (float)stickY;
   c.right_x = (float)rightX; c.right_y = (float)rightY;
   Play().input.SetController(c);

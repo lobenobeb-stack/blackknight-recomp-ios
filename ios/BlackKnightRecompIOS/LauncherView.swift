@@ -30,6 +30,8 @@ struct LauncherView: View {
     @AppStorage("fpsMode") private var fpsMode = "original30"
     @AppStorage("touchOpacity") private var touchOpacity = 0.85
     @AppStorage("leftHanded") private var leftHanded = false
+    @AppStorage("showFps") private var showFps = true
+    @AppStorage("haptics") private var haptics = true
 
     private let crimson = Color(red: 0.45, green: 0.03, blue: 0.08)
     private let deepCrimson = Color(red: 0.23, green: 0.02, blue: 0.05)
@@ -78,7 +80,8 @@ struct LauncherView: View {
                 }
                 if playing {
                     GameView(opacity: touchOpacity,
-                             leftHanded: leftHanded) {
+                             leftHanded: leftHanded,
+                             showFps: showFps, haptics: haptics) {
                         BKRBridge.stopPlay()
                         playing = false
                     }
@@ -164,8 +167,13 @@ struct LauncherView: View {
     // boots the recompiled game code directly, no emulator.
     private var playDisc: some View {
         Button {
+            // m36 thermal policy input (DolphiniOS pattern).
+            BKRBridge.setThermalState(
+                ProcessInfo.processInfo.thermalState.rawValue,
+                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
             BKRBridge.configurePlay(withScale: internalScale,
-                                    native60: fpsMode == "native60")
+                                    native60: fpsMode == "native60",
+                                    widescreen: widescreen)
             playing = true
         } label: {
             VStack(spacing: 10) {
@@ -266,7 +274,7 @@ struct LauncherView: View {
                     Text("2x").tag(2)
                 }
                 Toggle("Widescreen 16:9", isOn: $widescreen)
-                Text("Stored now, applied by the renderer when the adapted GX core lands.")
+                Text("Applied at Play: EFB internal scale + letterbox aspect. Serious heat caps to 1x automatically.")
                     .font(.footnote).foregroundColor(.secondary)
             }
         }
@@ -279,6 +287,7 @@ struct LauncherView: View {
                     Text("Original 30 FPS").tag("original30")
                     Text("Native 60 FPS (only if sustained)").tag("native60")
                 }
+                Toggle("FPS / diagnostics overlay", isOn: $showFps)
                 Text("No frame generation, no fake FPS. 60 is offered only when the phone genuinely sustains it.")
                     .font(.footnote).foregroundColor(.secondary)
             }
@@ -295,7 +304,8 @@ struct LauncherView: View {
                         .monospacedDigit()
                 }
                 Toggle("Left-handed layout", isOn: $leftHanded)
-                Text("Physical controllers work through the same WPAD feed when the core lands.")
+                Toggle("Touch haptics", isOn: $haptics)
+                Text("Physical controllers work through the same WPAD feed (menu = +START, options = −, triggers guard/swing).")
                     .font(.footnote).foregroundColor(.secondary)
             }
         }
@@ -314,7 +324,7 @@ struct LauncherView: View {
                     .font(.footnote)
             }
             Section("About") {
-                Text("Standalone native port. No emulator, no ISO importer. Adapted from BlackKnightRecomp by yunophilia under GPL-2.0-only; Dolphin-derived parts GPL-2.0-or-later. Game data stays private and is never distributed.")
+                Text("Standalone native port. No emulator, no ISO importer, no JIT enabler needed (AOT recompiled). Adapted from BlackKnightRecomp by yunophilia under GPL-2.0-only; Dolphin/DolphiniOS patterns GPL-2.0-or-later, patterns only. Game data stays private and is never distributed.")
                     .font(.footnote)
             }
         }
@@ -328,7 +338,10 @@ struct LauncherView: View {
 struct GameView: View {
     var opacity: Double
     var leftHanded: Bool
+    var showFps: Bool = true
+    var haptics: Bool = true
     var onExit: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
     @State private var detail = ""
     private let padTimer = Timer.publish(every: 1.0 / 60.0,
@@ -342,20 +355,32 @@ struct GameView: View {
     }
 
     private func pollController() {
-        stage = BKRBridge.playStatusSummary()
-        detail = BKRBridge.playDetailSummary()
+        // 60Hz poll, but only publish @State on change so SwiftUI
+        // does not re-render the whole Play surface every frame.
+        let newStage = BKRBridge.playStatusSummary()
+        if newStage != stage { stage = newStage }
+        let newDetail = BKRBridge.playDetailSummary()
+        if newDetail != detail { detail = newDetail }
         guard let pad = GCController.current?.extendedGamepad else {
             BKRBridge.setControllerConnected(false, a: false, b: false,
                 x: false, y: false, leftShoulder: false,
-                rightShoulder: false, stickX: 0, stickY: 0,
-                rightX: 0, rightY: 0)
+                rightShoulder: false, plus: false, minus: false,
+                up: false, down: false, left: false, right: false,
+                stickX: 0, stickY: 0, rightX: 0, rightY: 0)
             return
         }
         BKRBridge.setControllerConnected(true,
             a: pad.buttonA.isPressed, b: pad.buttonB.isPressed,
             x: pad.buttonX.isPressed, y: pad.buttonY.isPressed,
-            leftShoulder: pad.leftShoulder.isPressed,
-            rightShoulder: pad.rightShoulder.isPressed,
+            leftShoulder: pad.leftShoulder.isPressed ||
+                pad.leftTrigger.isPressed,
+            rightShoulder: pad.rightShoulder.isPressed ||
+                pad.rightTrigger.isPressed,
+            plus: pad.buttonMenu.isPressed,
+            minus: pad.buttonOptions?.isPressed ?? false,
+            up: pad.dpad.up.isPressed, down: pad.dpad.down.isPressed,
+            left: pad.dpad.left.isPressed,
+            right: pad.dpad.right.isPressed,
             stickX: Double(pad.leftThumbstick.xAxis.value),
             stickY: Double(pad.leftThumbstick.yAxis.value),
             rightX: Double(pad.rightThumbstick.xAxis.value),
@@ -364,10 +389,11 @@ struct GameView: View {
 
     var body: some View {
         ZStack {
-            MetalSpikeView().ignoresSafeArea()
+            GameMetalView().ignoresSafeArea()
             if !bootBlocked {
                 TouchControlsView(opacity: opacity,
-                                  leftHanded: leftHanded)
+                                  leftHanded: leftHanded,
+                                  haptics: haptics)
             }
             if bootBlocked {
                 VStack(spacing: 14) {
@@ -410,6 +436,15 @@ struct GameView: View {
                         .background(Color.black.opacity(0.45))
                         .cornerRadius(8)
                     Spacer()
+                    if showFps && !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(8)
+                            .background(Color.black.opacity(0.45))
+                            .cornerRadius(8)
+                            .lineLimit(3)
+                    }
                     Text(stage)
                         .font(.caption.bold())
                         .foregroundColor(.white.opacity(0.9))
@@ -426,5 +461,10 @@ struct GameView: View {
             detail = BKRBridge.playDetailSummary()
         }
         .onReceive(padTimer) { _ in pollController() }
+        .onChange(of: scenePhase) { phase in
+            // m36: background/inactive pauses the guest (last XFB
+            // stays on screen); active resumes without a time jump.
+            BKRBridge.setPlayPaused(phase != .active)
+        }
     }
 }

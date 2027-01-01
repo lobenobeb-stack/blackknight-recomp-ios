@@ -1,14 +1,18 @@
-// Metal renderer interface (milestone 4). No Metal headers here so host
-// tests compile on Linux; the .mm implementation owns MTLDevice/queue,
-// pipeline-state cache keyed by VSKey/PSKey, vertex/index ring buffers,
-// and CAMetalLayer present. EFB render-to-texture + XFB copy land with
-// the adapted GX front-end; draws currently encode to the drawable.
+// Metal renderer interface (milestone 4, real EFB/XFB present m35).
+// No Metal headers here so host tests compile on Linux; the .mm
+// implementation owns MTLDevice/queue, pipeline-state cache keyed by
+// VSKey/PSKey, vertex/index ring buffers, EFB render texture, XFB
+// copy texture, and CAMetalLayer present. Hardware model (WiiBrew
+// GX Blitting Processor / Dolphin): FIFO draws -> EFB, BP 0x52 copy
+// -> XFB, VI present scans XFB letterboxed. No demo geometry: no
+// XFB and no queued draws = blank medieval clear only.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include "msl_emitter.h"
 #include "texture_execution.h"
 #include "draw_queue.h"
+#include "efb_xfb_metal.h"
 
 namespace bkr {
 
@@ -26,6 +30,14 @@ struct FrameStats {
   uint64_t texture_binds = 0;     // fragment binds of uploaded textures
   uint64_t white_fallbacks = 0;   // binds that fell back to white
   double last_frame_ms = 0;
+  // m35 real-present diagnostics (counts only).
+  uint64_t efb_copies = 0;        // BP 0x52 copies executed
+  uint64_t efb_copy_rejected = 0; // invalid copy rects refused
+  uint64_t xfb_presents = 0;      // VI presents of a real XFB
+  uint64_t blank_presents = 0;    // no XFB/draws: medieval clear
+  uint64_t fallback_presents = 0; // FIFO draws, no copy seen yet
+  uint32_t last_xfb_w = 0, last_xfb_h = 0;
+  uint64_t pending_draws = 0;     // queued, not yet encoded to EFB
 };
 
 class IVideoBackend {
@@ -48,7 +60,11 @@ class IVideoBackend {
   virtual bool UploadTexture(const TextureUploadPlan&,
                              const uint8_t* const*, const size_t*,
                              uint32_t) { return false; }
-  virtual void PresentXFB() = 0;  // VI-paced present
+  // BP 0x52 EFB->XFB copy (m35): encode queued FIFO draws into the
+  // EFB, copy the rect to the XFB texture, apply clear-after-copy.
+  // Default: unsupported (host stub counts via stats override).
+  virtual bool CopyEfbToXfb(const EfbCopyRequest&) { return false; }
+  virtual void PresentXFB() = 0;  // VI-paced present of XFB/blank
   virtual void Shutdown() = 0;
   virtual FrameStats stats() const = 0;
 };

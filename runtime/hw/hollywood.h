@@ -1,0 +1,394 @@
+// Hollywood MMIO blocks (milestone 34, device/IRQ/IPC m37).
+// GPL-2.0-only. Registers the real Hollywood blocks (WiiBrew memory
+// map, CCxxxxxx + CDxxxxxx mirrors) as a register file with the
+// side-effecting registers backed by real subsystems:
+//  - CP write-gather pipe 0xCC008000: guest GX FIFO bytes accumulate
+//    and flush to the session FIFO->Metal path. m37: width-aware --
+//    st8/st16 append exactly 1/2 BE bytes (was: RMW emitted 4 bytes
+//    per byte write, corrupting the FIFO stream).
+//  - DI 0xCC006000: DICMDBUF/DIMAR/DILENGTH/DICR DVDLowRead (0x71)
+//    DMA from injected GameData; disc-id/inquiry/seek-class commands
+//    answered, unknown counted with DEINT. DISR/DICVR status real.
+//  - DSP 0xCC005000: mailbox busy-ack, control interrupt bits, ARAM
+//    DMA (guest RAM <-> host ARAM buffer), AI PCM DMA -> audio.
+//  - AI 0xCC006C00: AICR/AIVR/AISCNT/AIIT, sample counter advances
+//    per retrace, AI interrupt on crossing AIIT.
+//  - PI 0xCC003000: cause is recomputed from device levels (DI/VI/
+//    PE token+finish/CP/AI/DSP/IPC), mask stored, guest ack clears
+//    deasserted lines; on_irq drives g_ppcIrqPending. Before m37 PI
+//    was a generic store: cause never asserted, so interrupt-driven
+//    guest waits (VI retrace, DI complete, draw-done) never woke.
+//  - VI 0xCC002000: DPV line/retrace, DI0-3 interrupt status set on
+//    retrace when enabled, cleared by guest write.
+//  - PE 0xCC001000 / CP 0xCC000000: token + finish status fed by the
+//    session draining Gabe gx_fifo pe_events (previously never
+//    drained: GXSetDrawDone/token sync never fired).
+//  - IPC 0xCD000000: PPCMSG/PPCCTRL/ARMMSG/ARMCTRL mailbox. Before
+//    m37 CD000000 aliased CP status (read always 0), so every IOS
+//    call (IOS_Open /dev/di, /dev/fs saves) polled ack forever.
+//    Now a CTRL send bit synchronously services the request through
+//    the session IOS HLE and raises ack+reply+PI IPC.
+// Unknown offsets are stored + counted, never fault-stalled.
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <unordered_map>
+#include <vector>
+#include "mmio.h"
+#include "../kernel/interrupt.h"
+namespace bkr {
+struct HollywoodStats {
+  uint64_t reads = 0, writes = 0, generic_regs = 0;
+  uint64_t wgp_words = 0, wgp_bytes = 0, fifo_flushes = 0;
+  uint64_t di_transfers = 0, di_bytes = 0, di_errors = 0;
+  uint64_t dsp_dma_blocks = 0, dsp_dma_bytes = 0;
+  uint64_t ipc_requests = 0, ipc_errors = 0;
+  uint64_t pe_tokens = 0, pe_finishes = 0;
+  uint64_t ar_dma_transfers = 0, ar_dma_bytes = 0, ar_dma_errors = 0;
+  uint32_t last_di_cmd = 0;
+};
+struct Hollywood {
+  // Session callbacks (real subsystems; null = counted no-op).
+  std::function<void(const uint8_t*, size_t)> on_fifo;
+  // DVDLowRead: byte offset/len -> guest DMA addr; true = served.
+  std::function<bool(uint64_t, uint32_t, uint32_t)> on_di_read;
+  // Disc-id/inquiry DMA: guest addr/len; true = served.
+  std::function<bool(uint32_t, uint32_t)> on_di_id;
+  // AI PCM: guest addr/len bytes of BE s16 stereo 32kHz.
+  std::function<void(uint32_t, uint32_t)> on_ai_pcm;
+  // IOS IPC request at guest addr; returns IOS result code.
+  std::function<int32_t(uint32_t)> on_ipc;
+  // PI cause&mask level -> guest external interrupt pending.
+  std::function<void(bool)> on_irq;
+  // Guest RAM access for ARAM DMA (masked arena via session).
+  std::function<bool(uint32_t, uint8_t*, size_t)> on_guest_read;
+  std::function<bool(uint32_t, const uint8_t*, size_t)> on_guest_write;
+  HollywoodStats stats;
+  std::vector<uint8_t> fifo_buf;
+
+  void Reset() {
+    stats = HollywoodStats{};
+    fifo_buf.clear();
+    regs_.clear();
+    pi_ = InterruptController{};
+    vi_vtr_ = 0; vi_line_ = 0;
+    pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
+    ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
+    dsp_mail_out_ = 0; dsp_mail_in_ = 0;
+    ai_sample_count_ = 0;
+    // ARAM contents survive a session restart like hardware RAM
+    // would across a guest reboot only if re-uploaded; clear it so
+    // a stale DSP image is never silently reused.
+    aram_.clear();
+    UpdateIrq();
+  }
+  void FlushFifo() {
+    if (fifo_buf.empty()) return;
+    if (on_fifo) on_fifo(fifo_buf.data(), fifo_buf.size());
+    stats.fifo_flushes++;
+    fifo_buf.clear();
+    // FIFO drained: CP read-idle interrupt line asserts (level).
+    pi_.SetLevel(kPiCp, true);
+    UpdateIrq();
+  }
+  void RegisterInto(MmioBus& bus) {
+    // CP, PE, VI, PI, MI, DSP, DI/SI/EXI/AI page, WGP; CC + CD.
+    // CD000000 block is IPC, not a CP mirror (handled in Read/Write).
+    static const uint32_t kBlocks[] = {0x000000, 0x001000, 0x002000,
+                                       0x003000, 0x004000, 0x005000,
+                                       0x006000, 0x008000};
+    for (uint32_t mirror : {0xCC000000u, 0xCD000000u})
+      for (uint32_t b : kBlocks) {
+        uint32_t base = mirror | b;
+        bus.Register(base,
+            [this, base](uint32_t off, uint32_t& v, int width) {
+              return Read(base + off, v, width);
+            },
+            [this, base](uint32_t off, uint32_t v, int width) {
+              return Write(base + off, v, width);
+            });
+      }
+  }
+  bool Read(uint32_t ea, uint32_t& v, int width = 4) {
+    (void)width;
+    stats.reads++;
+    uint32_t block = ea & 0xFF000u, off = ea & 0xFFCu;
+    if (IsIpc(ea)) { v = IpcRead(off); return true; }
+    if (block == 0x000000) {  // CP
+      if (off == 0x00) { v = 0; return true; }  // status: drained
+      if (off == 0x04) {  // clear(hi16) | token(lo16)
+        v = pe_token_;
+        return true;
+      }
+    }
+    if (block == 0x001000) {  // PE
+      if (off == 0x0C) {  // alpha dest / status view
+        v = (pe_finish_status_ ? 2u : 0u) | (pe_token_status_ ? 1u : 0u);
+        return true;
+      }
+      if (off == 0x10) { v = pe_token_; return true; }
+    }
+    if (block == 0x002000) {  // VI
+      if (off == 0x24) { v = vi_vtr_; return true; }  // DPV/retrace
+      if (off >= 0x28 && off <= 0x34) { v = Reg(0x002000 + off); return true; }
+    }
+    if (block == 0x003000) {  // PI
+      if (off == 0x00) { v = pi_.cause(); return true; }
+      if (off == 0x04) { v = pi_.mask; return true; }
+    }
+    if (block == 0x005000) {  // DSP
+      if (off == 0x00) { v = dsp_mail_out_ & ~0x80000000u; return true; }
+      if (off == 0x04) { v = dsp_mail_in_; return true; }
+    }
+    if (block == 0x006000 && off == 0xC08) {  // AISCNT
+      v = ai_sample_count_;
+      return true;
+    }
+    auto it = regs_.find(ea & 0xFFFFCu);
+    v = it == regs_.end() ? 0 : it->second;
+    if (it == regs_.end()) stats.generic_regs++;
+    return true;
+  }
+  // v is the lane value shifted into register position (mmio.h).
+  bool Write(uint32_t ea, uint32_t v, int width = 4) {
+    stats.writes++;
+    uint32_t block = ea & 0xFF000u, off = ea & 0xFFCu;
+    uint32_t mask = MmioLaneMask(ea, width);
+    if (IsIpc(ea)) { IpcWrite(off, v, mask); return true; }
+    if (block == 0x008000) {  // write-gather pipe: exact FIFO bytes
+      uint32_t raw = v >> MmioLaneShift(ea, width);
+      for (int i = width - 1; i >= 0; i--)
+        fifo_buf.push_back((uint8_t)(raw >> (8 * i)));
+      stats.wgp_words++;
+      stats.wgp_bytes += (uint32_t)width;
+      if (fifo_buf.size() >= 32768) FlushFifo();
+      return true;
+    }
+    uint32_t key = ea & 0xFFFFCu;  // lane writes merge into the aligned reg
+    uint32_t merged = (Reg(key) & ~mask) | (v & mask);
+    regs_[key] = merged;
+    if (block == 0x003000 && off == 0x00) {
+      // PI cause ack: clear acked device lines (level model: a line
+      // whose device still asserts re-pends via RefreshLevels).
+      pi_.Ack(merged);
+      RefreshLevels();
+    } else if (block == 0x003000 && off == 0x04) {
+      pi_.mask = merged;
+      UpdateIrq();
+    } else if (block == 0x002000 && off == 0x24) {
+      vi_vtr_ = merged & 0x1FFu;
+    } else if (block == 0x002000 && off >= 0x28 && off <= 0x34) {
+      // VI DIx: guest clears status (bit31) by writing it back 0
+      // (SDK RMW) or 1 (write-to-clear); accept both: a write that
+      // touches the register with enable preserved clears status
+      // unless the guest is only enabling (status was 0).
+      if (Reg(key) & 0x80000000u) regs_[key] = merged & ~0x80000000u;
+      bool any = false;
+      for (uint32_t o = 0x28; o <= 0x34; o += 4)
+        any |= (Reg(0x002000 + o) & 0x80000000u) != 0;
+      if (!any) pi_.SetLevel(kPiVi, false);
+      UpdateIrq();
+    } else if (block == 0x006000 && off == 0x00) {
+      RefreshLevels();  // DISR ack deasserts PI DI when status clear
+    } else if (block == 0x006000 && off == 0x1C && (merged & 1u)) {
+      DiTransfer();
+    } else if (block == 0x005000 && off == 0x00) {
+      // DSP mailbox: hardware acks by clearing the busy bit; the
+      // response mailbox carries no fake command result.
+      dsp_mail_out_ = merged;
+      stats.generic_regs++;  // DSP ucode handshake is a stated gate
+    } else if (block == 0x005000 && off == 0x08) {
+      // DSP control (lo16 at +0x0A): interrupt bits clear on write.
+      uint32_t ctrl = merged & 0xFFFFu;
+      uint32_t clear = ctrl & 0x003Au;  // PIINT/AIINT/ARINT/DSPINT
+      regs_[key] = merged & ~clear;
+      if (clear & 0x0002u) pi_.SetLevel(kPiDsp, false);
+      UpdateIrq();
+    } else if (block == 0x005000 && off == 0x28 && (mask & 0x80000000u)) {
+      ArDma(merged);
+    } else if (block == 0x005000 && off == 0x34 && (merged & 0x8000u)) {
+      DspDma(merged);
+    } else if (block == 0x006000 && off == 0xC00) {
+      RefreshLevels();  // AICR ack/enable changes AI line
+    }
+    return true;
+  }
+  void BumpRetrace() {
+    vi_vtr_ = (vi_vtr_ + 1) & 0x1FFu;
+    vi_line_ = (vi_line_ + 262) % 525;  // ~262.5 lines/field NTSC
+    for (uint32_t off = 0x28; off <= 0x34; off += 4) {
+      uint32_t r = Reg(0x002000 + off);
+      if (r & (1u << 28)) regs_[0x002000 + off] = r | 0x80000000u;
+    }
+    // AI sample counter: 32000 samples/s at 60 fields/s.
+    uint32_t prev = ai_sample_count_;
+    ai_sample_count_ += 32000 / 60;
+    uint32_t aiit = Reg(0x006C0C);
+    uint32_t aicr = Reg(0x006C00);
+    if ((aicr & 0x4u) && aiit && prev < aiit &&
+        ai_sample_count_ >= aiit) {
+      regs_[0x006C00] = aicr | 0x8u;  // AI interrupt status
+    }
+    pi_.SetLevel(kPiVi, true);
+    RefreshLevels();
+  }
+  // Session drains Gabe gx_fifo pe_events into here (BP 0x47/0x48
+  // token, BP 0x45 draw-done finish) in stream order.
+  void PeEvent(bool is_token, uint16_t token) {
+    if (is_token) {
+      pe_token_ = token;
+      pe_token_status_ = true;
+      stats.pe_tokens++;
+      pi_.SetLevel(kPiPeToken, true);
+    } else {
+      pe_finish_status_ = true;
+      stats.pe_finishes++;
+      pi_.SetLevel(kPiPeFinish, true);
+    }
+    UpdateIrq();
+  }
+  uint32_t pi_cause() const { return pi_.cause(); }
+  uint32_t pi_mask() const { return pi_.mask; }
+  bool irq_pending() const { return pi_.pending(); }
+
+ private:
+  static bool IsIpc(uint32_t ea) {
+    return (ea & 0xFF000000u) == 0xCD000000u && (ea & 0xFF000u) == 0;
+  }
+  uint32_t IpcRead(uint32_t off) const {
+    switch (off) {
+      case 0x00: return ipc_msg_;
+      case 0x04: return ipc_ctrl_;
+      case 0x08: return ipc_arm_msg_;
+      case 0x0C: return ipc_ctrl_;  // ARMCTRL mirrors ack state
+      default: return 0;
+    }
+  }
+  void IpcWrite(uint32_t off, uint32_t v, uint32_t mask) {
+    if (off == 0x00) {
+      ipc_msg_ = (ipc_msg_ & ~mask) | (v & mask);
+      return;
+    }
+    if (off != 0x04) return;
+    uint32_t want = (ipc_ctrl_ & ~mask) | (v & mask);
+    // Guest-writable: X1 send (bit0), X2 reply-ack (bit2), IRQ
+    // enable (bit4). Y1/Y2 (bits1/3) are ARM-owned: guest clears
+    // them by writing 0 (RMW), writing 1 keeps them.
+    uint32_t next = ipc_ctrl_ & 0x0Au;          // keep Y1/Y2
+    next |= want & 0x15u;                        // X1/X2/IRQEN
+    if (!(want & 0x2u)) next &= ~0x2u;
+    if (!(want & 0x8u)) next &= ~0x8u;
+    ipc_ctrl_ = next;
+    if (next & 0x4u) {  // X2: reply acknowledged
+      ipc_ctrl_ &= ~0xCu;
+      pi_.SetLevel(kPiIpc, false);
+      UpdateIrq();
+    }
+    if (ipc_ctrl_ & 0x1u) {  // X1: request to IOS
+      ipc_ctrl_ &= ~0x1u;
+      stats.ipc_requests++;
+      int32_t result = on_ipc ? on_ipc(ipc_msg_) : -106;
+      if (result < 0) stats.ipc_errors++;
+      ipc_arm_msg_ = ipc_msg_;
+      ipc_ctrl_ |= 0x2u | 0x8u;                  // Y1 ack + Y2 reply
+      if (ipc_ctrl_ & 0x10u) ipc_ctrl_ |= 0x20u; // IRQ flag
+      pi_.SetLevel(kPiIpc, true);
+      UpdateIrq();
+    }
+  }
+  uint32_t Reg(uint32_t block_off) const {
+    auto it = regs_.find(block_off);
+    return it == regs_.end() ? 0 : it->second;
+  }
+  // Recompute level lines from device status registers after acks.
+  void RefreshLevels() {
+    uint32_t disr = Reg(0x006000);
+    pi_.SetLevel(kPiDi, (disr & 0x6u) != 0);
+    uint32_t aicr = Reg(0x006C00);
+    pi_.SetLevel(kPiAi, (aicr & 0x8u) != 0);
+    if (!pe_token_status_) pi_.SetLevel(kPiPeToken, false);
+    if (!pe_finish_status_) pi_.SetLevel(kPiPeFinish, false);
+    UpdateIrq();
+  }
+  void UpdateIrq() { if (on_irq) on_irq(pi_.pending()); }
+  void DiTransfer() {
+    uint32_t cmd = Reg(0x006008);       // DICMDBUF0
+    uint32_t word_off = Reg(0x00600C);  // DICMDBUF1 (offset >> 2)
+    uint32_t mar = Reg(0x006014);       // DIMAR
+    uint32_t len = Reg(0x006018);       // DILENGTH
+    stats.last_di_cmd = cmd >> 24;
+    bool ok = false;
+    switch (cmd >> 24) {
+      case 0x71:  // DVDLowRead
+      case 0x77:  // DVDLowUnencryptedRead (same virtual extents)
+        ok = on_di_read && on_di_read((uint64_t)word_off << 2, mar, len);
+        break;
+      case 0xA8:  // read disc ID
+      case 0x12:  // inquiry
+        ok = on_di_id && on_di_id(mar, len ? len : 32);
+        break;
+      case 0xAB:  // seek
+      case 0xE0:  // stop motor / eject-class no-ops on virtual disc
+      case 0xE1:
+      case 0xE2:
+      case 0xE3:
+        ok = true;
+        break;
+      default:
+        ok = false;  // counted DEINT, never fake success
+        break;
+    }
+    if (ok) { stats.di_transfers++; stats.di_bytes += len; }
+    else stats.di_errors++;
+    regs_[0x00601C] &= ~1u;
+    regs_[0x006000] |= ok ? 0x2u : 0x6u;
+    RefreshLevels();
+  }
+  void DspDma(uint32_t ctrl) {
+    uint32_t addr = Reg(0x005030);
+    uint32_t len = (ctrl & 0x7FFFu) * 32u;  // 32-byte blocks
+    if (addr && len && on_ai_pcm) {
+      on_ai_pcm(addr, len);
+      stats.dsp_dma_blocks++; stats.dsp_dma_bytes += len;
+    }
+    regs_[0x005034] = ctrl & ~0x8000u;
+  }
+  // ARAM DMA: MMADDR 0x5020, ARADDR 0x5024, LEN 0x5028 (bit31:
+  // 1 = ARAM->guest, 0 = guest->ARAM; low bits byte length).
+  void ArDma(uint32_t len_reg) {
+    uint32_t mm = Reg(0x005020), ar = Reg(0x005024);
+    uint32_t len = len_reg & 0x7FFFFFFFu;
+    bool to_guest = (len_reg & 0x80000000u) != 0;
+    bool ok = len && len <= 16u * 1024 * 1024 && on_guest_read &&
+              on_guest_write;
+    if (ok) {
+      if (aram_.size() < 16u * 1024 * 1024)
+        aram_.assign(16u * 1024 * 1024, 0);
+      uint32_t ar_off = ar & 0xFFFFFFu;
+      if (ar_off + len > aram_.size()) ok = false;
+      else if (to_guest)
+        ok = on_guest_write(mm, aram_.data() + ar_off, len);
+      else
+        ok = on_guest_read(mm, aram_.data() + ar_off, len);
+    }
+    if (ok) {
+      stats.ar_dma_transfers++;
+      stats.ar_dma_bytes += len;
+      pi_.SetLevel(kPiDsp, true);
+    } else {
+      stats.ar_dma_errors++;
+    }
+    UpdateIrq();
+  }
+  std::unordered_map<uint32_t, uint32_t> regs_;
+  InterruptController pi_;
+  uint32_t vi_vtr_ = 0, vi_line_ = 0;
+  uint16_t pe_token_ = 0;
+  bool pe_token_status_ = false, pe_finish_status_ = false;
+  uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
+  uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
+  uint32_t ai_sample_count_ = 0;
+  std::vector<uint8_t> aram_;
+};
+}  // namespace bkr

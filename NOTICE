@@ -13,3 +13,9 @@ No Nintendo/Sega game data is included. A legally acquired copy of the game
 is required; generated code and game data derived from it stay private and
 are never committed or distributed. Any distributed build containing adapted
 GPL code must ship corresponding source with license and credits intact.
+
+DolphiniOS (OatmealDome/dolphin-ios) iOS shell patterns were
+studied for milestone 36 (Game Mode, pacing, pause, thermal,
+audio interruption, diagnostics overlay). Patterns only; no
+DolphiniOS code is included in this tree. Dolphin/DolphiniOS are
+GPL-2.0-or-later; credit to the Dolphin and DolphiniOS teams.

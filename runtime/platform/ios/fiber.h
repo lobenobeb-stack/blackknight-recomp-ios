@@ -1,4 +1,4 @@
-// AAPCS64 fiber switch for BlackKnightRecomp iOS (milestone 0 spike).
+// AAPCS64 fiber switch for BlackKnightRecomp iOS (milestone 0).
 // Guest threads run as host fibers (OSSaveContext/OSLoadContext upstream).
 // iOS has no ucontext, so ARM64 uses hand-written asm (fiber_arm64.S)
 // saving x19-x28, fp/lr, d8-d15, FPCR/FPSR. Non-ARM64 host builds use a

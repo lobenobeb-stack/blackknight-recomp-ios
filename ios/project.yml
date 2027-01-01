@@ -13,6 +13,11 @@ targets:
     type: application
     platform: iOS
     sources:
+      # Folder source: Swift + BKRBridge.mm + Assets.xcassets (medieval
+      # crimson/gold AppIcon catalog + LaunchColor) + loose medieval
+      # AppIcon*.png (injection swaps these for Gabe's icon locally;
+      # default is medieval, never white/generic). CI verifies the
+      # icon files + Assets.car land in the .app.
       - path: BlackKnightRecompIOS
         excludes:
           - Info.plist
@@ -23,6 +28,9 @@ targets:
       - path: ../runtime/platform/ios/fiber.cpp
       - path: ../runtime/platform/ios/fiber_arm64.S
       - path: ../runtime/platform/ios/ios_platform.mm
+      # Empty TU on Apple (non-Apple stubs); listed so every runtime
+      # .cpp/.mm/.c/.S is in the app target (static_check enforces).
+      - path: ../runtime/platform/ios/platform_stubs.cpp
       - path: ../generated_placeholder/generated_dispatch.cpp
       - path: ../runtime/wiinative/wpad_hle.c
       - path: ../runtime/wiinative/gx_texture.c
@@ -42,7 +50,11 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         DEVELOPMENT_TEAM: ""
         CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/../runtime/upstream_shim $(SRCROOT)/../runtime"
+        # List form (shim first): a single space-joined string is
+        # parsed inconsistently by XcodeGen/Xcode list settings.
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../runtime/upstream_shim"
+          - "$(SRCROOT)/../runtime"
         SWIFT_OBJC_BRIDGING_HEADER: "BlackKnightRecompIOS/BKRBridge.h"
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
         CLANG_ENABLE_OBJC_ARC: "YES"

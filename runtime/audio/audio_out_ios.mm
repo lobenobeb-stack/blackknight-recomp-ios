@@ -1,8 +1,10 @@
 // AVAudioEngine backend (milestone 4): AX mixer -> AudioRing ->
 // AVAudioSourceNode render block -> main mixer. 48 kHz stereo s16 in,
 // float32 out (converted in the render block). Handles engine start
-// failure by reporting Init=false; interruption/route-change observers
-// restart the engine. Apple-only; excluded from host Linux build.
+// failure by reporting Init=false. m36 (DolphiniOS pattern):
+// interruption / route-change / engine-config observers restart
+// the engine so calls/AirPods switches don't kill game audio.
+// Apple-only; excluded from host Linux build.
 #if defined(__APPLE__)
 #import <AVFoundation/AVFoundation.h>
 #include <cstring>
@@ -16,6 +18,14 @@ class IosAudioOut final : public IAudioOut {
  public:
   bool Init(uint32_t sample_rate) override {
     if (sample_rate != 48000) return false;
+    // m35: playback category so game audio is not silenced by the
+    // ring/silent switch and routes to speaker/headphones.
+    AVAudioSession* session = [AVAudioSession sharedInstance];
+    NSError* session_err = nil;
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeDefault
+                 options:0 error:&session_err];
+    [session setActive:YES error:&session_err];
     engine_ = [[AVAudioEngine alloc] init];
     AVAudioFormat* fmt = [[AVAudioFormat alloc]
         initWithCommonFormat:AVAudioPCMFormatFloat32
@@ -54,6 +64,7 @@ class IosAudioOut final : public IAudioOut {
     if (!node_) return false;
     [engine_ attachNode:node_];
     [engine_ connect:node_ to:engine_.mainMixerNode format:fmt];
+    InstallObservers();
     NSError* err = nil;
     if (![engine_ startAndReturnError:&err]) return false;
     return true;
@@ -62,13 +73,51 @@ class IosAudioOut final : public IAudioOut {
     ring_.Push(interleaved, frames);
   }
   void Shutdown() override {
+    for (id obs : observers_)
+      [[NSNotificationCenter defaultCenter] removeObserver:obs];
+    observers_.clear();
     if (engine_) [engine_ stop];
+    [[AVAudioSession sharedInstance]
+        setActive:NO
+        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+              error:nil];
     engine_ = nil;
     node_ = nil;
   }
 
  private:
+  void RestartEngine() {
+    if (!engine_) return;
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    if (!engine_.isRunning) [engine_ startAndReturnError:nil];
+  }
+  void InstallObservers() {
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    auto add = [&](NSNotificationName name,
+                   void (^block)(NSNotification*)) {
+      observers_.push_back(
+          [nc addObserverForName:name object:nil
+                           queue:[NSOperationQueue mainQueue]
+                      usingBlock:block]);
+    };
+    // Phone call / Siri interruption ended -> resume audio.
+    add(AVAudioSessionInterruptionNotification,
+        ^(NSNotification* note) {
+          NSNumber* type =
+              note.userInfo[AVAudioSessionInterruptionTypeKey];
+          if (type.unsignedIntegerValue ==
+              AVAudioSessionInterruptionTypeEnded)
+            RestartEngine();
+        });
+    // AirPods/headphones plug-unplug -> keep playing on new route.
+    add(AVAudioSessionRouteChangeNotification,
+        ^(NSNotification*) { RestartEngine(); });
+    // Engine graph config change (sample-rate/device switch).
+    add(AVAudioEngineConfigurationChangeNotification,
+        ^(NSNotification*) { RestartEngine(); });
+  }
   AudioRing ring_;
+  std::vector<id> observers_;
   AVAudioEngine* engine_ = nil;
   AVAudioSourceNode* node_ = nil;
 };

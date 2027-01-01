@@ -5,9 +5,91 @@ the app never picks files, GameData/Artwork are embedded here.
 Private dir layout: GameData/main.dol (+files), optional
 Artwork/background.jpg|png + icon.png, manifest.json {game_id, entry_pc,
 function_count, dol_sha256, generated_sha256, placeholder:false}.
-Refuses to overwrite, unsafe paths, wrong region, placeholder builds.
+Refuses to overwrite, unsafe paths/symlinks, wrong region,
+placeholder builds, disc images in GameData, white/blank icon.
+Artwork names are canonicalised (Background.JPG -> background.jpg,
+Icon.PNG -> icon.png) so the launcher always finds Gabe's medieval
+background/icon override; without them the bundled medieval
+crimson/gold background gradient + icon stay. Output is written to
+a temp file and renamed only after self-verification, so a failed
+run never leaves a corrupt IPA blocking the retry.
 """
-import argparse, hashlib, json, pathlib, plistlib, sys, zipfile
+import argparse, hashlib, json, os, pathlib, plistlib, sys, zipfile
+
+# --- PNG white/blank-icon check (keep in sync: inject + verify) ---
+# Stdlib-only decode (non-interlaced, 8/16-bit). Returns
+# (width, height, blank_fraction|None): fraction of sampled pixels
+# that are near-white or fully transparent. None = undecodable
+# shape (interlaced/sub-byte); callers warn, never silently pass a
+# decodable white icon. Medieval default + Gabe's art are varied
+# crimson/gold, far from the >=0.98 refusal line.
+def png_info(data):
+    import struct, zlib
+    if len(data) < 33 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos, idat, plte, ihdr = 8, b"", None, None
+    while pos + 8 <= len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ, chunk = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + ln]
+        if typ == b"IHDR": ihdr = chunk
+        elif typ == b"PLTE": plte = chunk
+        elif typ == b"IDAT": idat += chunk
+        elif typ == b"IEND": break
+        pos += 12 + ln
+    if ihdr is None or len(ihdr) < 13:
+        return None
+    w, h, depth, ctype, _c, _f, inter = struct.unpack(">IIBBBBB", ihdr[:13])
+    if w <= 0 or h <= 0:
+        return None
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
+    if chans is None or depth not in (8, 16) or inter or not idat:
+        return (w, h, None)
+    bpp = chans * (depth // 8)
+    stride = w * bpp
+    try:
+        raw = zlib.decompress(idat)
+    except Exception:
+        return (w, h, None)
+    if len(raw) < h * (stride + 1):
+        return (w, h, None)
+    step = max(1, (w * h) // 4096)
+    blank = total = 0
+    prev = bytearray(stride)
+    for y in range(h):
+        row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        ft = raw[y * (stride + 1)]
+        for i in range(stride):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 1: row[i] = (row[i] + a) & 0xFF
+            elif ft == 2: row[i] = (row[i] + b) & 0xFF
+            elif ft == 3: row[i] = (row[i] + (a + b) // 2) & 0xFF
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                row[i] = (row[i] + pr) & 0xFF
+        prev = row
+        for x in range(0, w, step):
+            o = x * bpp
+            px = [row[o + i * (depth // 8)] for i in range(chans)]
+            if ctype == 3:
+                if plte is None or px[0] * 3 + 2 >= len(plte): continue
+                r, g, bl = plte[px[0] * 3:px[0] * 3 + 3]
+                alpha = 255
+            elif ctype == 0:
+                r = g = bl = px[0]; alpha = 255
+            elif ctype == 4:
+                r = g = bl = px[0]; alpha = px[1]
+            elif ctype == 2:
+                r, g, bl = px; alpha = 255
+            else:
+                r, g, bl, alpha = px
+            total += 1
+            if alpha < 16 or (r >= 245 and g >= 245 and bl >= 245):
+                blank += 1
+    return (w, h, blank / total if total else None)
 
 def fail(msg): print(f"ERROR: {msg}", file=sys.stderr); return 1
 
@@ -27,19 +109,57 @@ def main():
     man = json.loads(man_p.read_text())
     if man.get("game_id") != "RENE8P": return fail("game_id must be RENE8P")
     if man.get("placeholder"): return fail("placeholder build cannot boot")
-    if not man.get("function_count"): return fail("function_count missing/0")
+    if not isinstance(man.get("function_count"), int) or \
+            man["function_count"] <= 0:
+        return fail("function_count missing/0")
+    ep = man.get("entry_pc")
+    if not isinstance(ep, int) or not (0x80000000 <= ep < 0x81800000) \
+            or ep & 3:
+        return fail(f"entry_pc implausible: {ep!r}")
+    for k in ("dol_sha256", "generated_sha256"):
+        v = man.get(k, "")
+        if len(v) != 64 or any(c not in "0123456789abcdef" for c in v):
+            return fail(f"{k} must be 64 lowercase hex")
     digest = hashlib.sha256(dol.read_bytes()).hexdigest()
     if man.get("dol_sha256") != digest:
         return fail("dol_sha256 mismatch: manifest does not match main.dol")
-    files = []
+    files = []  # (source path, bundle-relative name)
+    priv_resolved = priv.resolve()
     for sub in ("GameData", "Artwork"):
         root = priv / sub
         if root.is_dir():
             for p in sorted(root.rglob("*")):
-                if p.is_file():
-                    rel = p.relative_to(priv).as_posix()
-                    if ".." in rel.split("/"): return fail(f"unsafe path {rel}")
-                    files.append((p, rel))
+                if p.is_symlink() or not p.is_file():
+                    if p.is_symlink():
+                        return fail(f"symlink in private dir: {p.name}")
+                    continue
+                if priv_resolved not in p.resolve().parents:
+                    return fail(f"private file escapes private dir: {p.name}")
+                rel = p.relative_to(priv).as_posix()
+                if ".." in rel.split("/"): return fail(f"unsafe path {rel}")
+                if rel.lower().endswith((".iso", ".wbfs", ".rvz", ".wia",
+                                          ".gcm", ".ciso")):
+                    return fail(f"disc image in private dir (forbidden): {rel}")
+                # Canonicalise artwork names the launcher looks up.
+                low = rel.lower()
+                if low in ("artwork/background.jpg",
+                           "artwork/background.jpeg"):
+                    rel = "Artwork/background.jpg"
+                elif low == "artwork/background.png":
+                    rel = "Artwork/background.png"
+                elif low == "artwork/icon.png":
+                    rel = "Artwork/icon.png"
+                files.append((p, rel))
+    bundle_names = [rel for _p, rel in files]
+    if len(bundle_names) != len(set(bundle_names)):
+        return fail("duplicate bundle names after artwork canonicalisation")
+    for _p, rel in files:
+        if rel.startswith("Artwork/background."):
+            head = _p.read_bytes()[:8]
+            ok = head.startswith(b"\xff\xd8\xff") if rel.endswith(".jpg") \
+                else head.startswith(b"\x89PNG")
+            if not ok:
+                return fail(f"{rel} header does not match its extension")
     with zipfile.ZipFile(ipa) as zin:
         names = zin.namelist()
         apps = sorted({n.split("/")[1] for n in names
@@ -49,16 +169,30 @@ def main():
         prefix = f"Payload/{apps[0]}/"
         if any(n.startswith(prefix + "GameData/") for n in names):
             return fail("IPA already contains GameData; start from clean IPA")
+        if any(n.startswith(prefix + "Artwork/") for n in names) or \
+                prefix + "PrivateManifest.json" in names:
+            return fail("IPA already injected (Artwork/PrivateManifest); "
+                        "start from clean IPA")
+        if len(names) != len(set(names)):
+            return fail("clean IPA has duplicate zip entries")
         # Gabe's own icon (m32): Artwork/icon.png replaces the default
         # medieval AppIcon files and Info.plist is pointed at the
         # loose PNGs (dropping CFBundleIconName/Assets.car lookup),
         # so the home-screen icon is his, not white/default. Without
         # icon.png the bundled medieval icon stays.
-        icon_p = priv / "Artwork" / "icon.png"
-        icon_bytes = icon_p.read_bytes() if icon_p.is_file() else None
-        if icon_bytes is not None and not icon_bytes.startswith(
-                b"\x89PNG"):
-            return fail("Artwork/icon.png is not a PNG")
+        icon_src = next((p for p, rel in files
+                         if rel == "Artwork/icon.png"), None)
+        icon_bytes = icon_src.read_bytes() if icon_src else None
+        if icon_bytes is not None:
+            info = png_info(icon_bytes)
+            if info is None:
+                return fail("Artwork/icon.png is not a PNG")
+            if info[0] < 120 or info[1] < 120:
+                return fail(f"Artwork/icon.png too small {info[0]}x{info[1]}"
+                            " (need >=120x120, 1024x1024 best)")
+            if info[2] is not None and info[2] >= 0.98:
+                return fail("Artwork/icon.png is white/blank "
+                            "(refusing white home-screen icon)")
         icon_names = ["AppIcon60x60@2x.png", "AppIcon60x60@3x.png",
                       "AppIcon76x76@2x.png", "AppIcon83.5x83.5@2x.png"]
         skip = set()
@@ -76,30 +210,45 @@ def main():
                         "CFBundleIconFiles": files_}}
                 patched_plist = plistlib.dumps(plist)
             except Exception:
-                print("WARN: Info.plist unparseable; icon files "
-                      "written but plist not patched",
-                      file=sys.stderr)
-                skip.discard(prefix + "Info.plist")
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
-            for item in zin.infolist():
-                if item.filename in skip:
-                    continue
-                zout.writestr(item, zin.read(item.filename))
-            if icon_bytes is not None:
-                for n in icon_names:
-                    zout.writestr(prefix + n, icon_bytes)
-                if patched_plist is not None:
-                    zout.writestr(prefix + "Info.plist", patched_plist)
-            for p, rel in files:
-                zout.write(p, prefix + rel)
-            zout.writestr(prefix + "PrivateManifest.json",
-                          json.dumps(man, sort_keys=True))
-    with zipfile.ZipFile(out) as z:  # verify what we wrote
-        names = z.namelist()
-        assert prefix + "GameData/main.dol" in names
-        assert prefix + "PrivateManifest.json" in names
+                # Without the plist patch iOS may keep the catalog
+                # icon; fail loudly instead of shipping the wrong one.
+                return fail("Info.plist unparseable; cannot swap icon")
+        tmp = out.with_name(out.name + ".tmp")
+        if tmp.exists(): return fail(f"temp output exists: {tmp.name}")
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename in skip:
+                        continue
+                    zout.writestr(item, zin.read(item.filename))
+                if icon_bytes is not None:
+                    for n in icon_names:
+                        zout.writestr(prefix + n, icon_bytes)
+                    if patched_plist is not None:
+                        zout.writestr(prefix + "Info.plist", patched_plist)
+                for p, rel in files:
+                    zout.write(p, prefix + rel)
+                zout.writestr(prefix + "PrivateManifest.json",
+                              json.dumps(man, sort_keys=True))
+            with zipfile.ZipFile(tmp) as z:  # verify what we wrote
+                names = z.namelist()
+                for need in ("GameData/main.dol", "PrivateManifest.json"):
+                    if prefix + need not in names:
+                        tmp.unlink(missing_ok=True)
+                        return fail(f"written IPA missing {need}")
+                if icon_bytes is not None and \
+                        prefix + "AppIcon60x60@2x.png" not in names:
+                    tmp.unlink(missing_ok=True)
+                    return fail("written IPA missing swapped icon")
+                if len(names) != len(set(names)):
+                    tmp.unlink(missing_ok=True)
+                    return fail("written IPA has duplicate entries")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     print(f"OK private IPA written: {out} ({len(files)} private files, "
-          f"icon={'yours' if icon_bytes else 'default medieval'}, "
+          f"icon={'yours' if icon_bytes else 'default medieval'}, background={'yours' if any(r.startswith('Artwork/background.') for _p, r in files) else 'medieval gradient'}, "
           f"contents not printed)")
     return 0
 

@@ -32,6 +32,7 @@ inline PadState TouchToPad(const TouchInput& t, MotionSynth& motion) {
   p.connected = true;
   if (t.a) p.buttons |= kBtnA;
   if (t.b || t.guard) p.buttons |= kBtnB;
+  if (t.guard) p.nunchuk_z = true;  // guard is Nunchuk Z in-game
   if (t.x) p.buttons |= kBtn1;
   if (t.y) p.buttons |= kBtn2;
   if (t.plus) p.buttons |= kBtnPlus;

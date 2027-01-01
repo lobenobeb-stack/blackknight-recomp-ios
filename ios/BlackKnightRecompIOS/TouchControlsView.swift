@@ -1,21 +1,32 @@
 import SwiftUI
 
 // Premium dark-glass touchscreen overlay: stick left, A/B/X/Y diamond
-// right, swing/guard shoulders, pause top-center. Visual + state only in
-// the spike; presses feed runtime/input/touch_pad.h once the core lands.
+// right, swing/guard shoulders, +START/-/d-pad. Presses feed
+// BKRBridge -> runtime/input/touch_pad.h -> WPAD HLE.
 // Multitouch: each button is its own gesture target, stick tracks drag.
 struct TouchControlsView: View {
     var opacity: Double
     var leftHanded: Bool
+    var haptics: Bool = true
 
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
 
+    private func buzz() {
+        guard haptics else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
     private func feed() {
         BKRBridge.setTouchA(pressed.contains("A"), b: pressed.contains("B"),
                            x: pressed.contains("X"), y: pressed.contains("Y"),
                            swing: pressed.contains("SWING"),
                            guard: pressed.contains("GUARD"),
+                           plus: pressed.contains("PLUS"),
+                           minus: pressed.contains("MINUS"),
+                           up: pressed.contains("UP"),
+                           down: pressed.contains("DOWN"),
+                           left: pressed.contains("LEFT"),
+                           right: pressed.contains("RIGHT"),
                            stickX: Double(stickOffset.width / 44),
                            stickY: Double(-stickOffset.height / 44))
     }
@@ -29,13 +40,24 @@ struct TouchControlsView: View {
                 buttons
                     .position(x: leftHanded ? 110 : geo.size.width - 110,
                               y: geo.size.height - 110)
-                HStack(spacing: 24) {
+                HStack(spacing: 16) {
+                    shoulder("MINUS")
                     shoulder("SWING")
+                    shoulder("PLUS")
                     shoulder("GUARD")
                 }
                 .position(x: geo.size.width / 2, y: 44)
+                dpad.position(x: leftHanded ? geo.size.width - 110 : 110,
+                              y: geo.size.height - 270)
             }
             .opacity(opacity)
+        }
+        // Leaving Play mid-press must not leave WPAD buttons/stick
+        // stuck down in the runtime feed.
+        .onDisappear {
+            pressed.removeAll()
+            stickOffset = .zero
+            feed()
         }
     }
 
@@ -65,6 +87,18 @@ struct TouchControlsView: View {
         )
     }
 
+    // D-pad for menus/story choices (m34 first-level gate).
+    private var dpad: some View {
+        ZStack {
+            faceButton("UP", color: .white).offset(y: -40)
+            faceButton("LEFT", color: .white).offset(x: -40)
+            faceButton("RIGHT", color: .white).offset(x: 40)
+            faceButton("DOWN", color: .white).offset(y: 40)
+        }
+        .frame(width: 140, height: 140)
+        .scaleEffect(0.72)
+    }
+
     private var buttons: some View {
         ZStack {
             faceButton("Y", color: .yellow).offset(y: -52)
@@ -77,7 +111,7 @@ struct TouchControlsView: View {
 
     private func faceButton(_ label: String, color: Color) -> some View {
         let isPressed = pressed.contains(label)
-        return Text(label)
+        return Text(["UP":"▲","DOWN":"▼","LEFT":"◀","RIGHT":"▶"][label] ?? label)
             .font(.title3.bold())
             .foregroundColor(color)
             .frame(width: 58, height: 58)
@@ -86,14 +120,14 @@ struct TouchControlsView: View {
             .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in pressed.insert(label); feed() }
+                    .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }
                     .onEnded { _ in pressed.remove(label); feed() }
             )
     }
 
     private func shoulder(_ label: String) -> some View {
         let isPressed = pressed.contains(label)
-        return Text(label)
+        return Text(label == "PLUS" ? "+ START" : label == "MINUS" ? "−" : label)
             .font(.caption.bold())
             .foregroundColor(.white)
             .padding(.vertical, 10)
@@ -104,7 +138,7 @@ struct TouchControlsView: View {
                 .stroke(Color.white.opacity(0.6), lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in pressed.insert(label); feed() }
+                    .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }
                     .onEnded { _ in pressed.remove(label); feed() }
             )
     }

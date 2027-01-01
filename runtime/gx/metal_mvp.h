@@ -13,8 +13,41 @@ namespace bkr {
 struct PipelineKey {
   VSKey vs;
   PSKey ps;
-  bool operator==(const PipelineKey& o) const { return vs == o.vs && ps == o.ps; }
+  // m37: TEV stage contents + blend state are part of the shader /
+  // pipeline identity. Before this, two draws with the same stage
+  // count but different combiners shared the first compiled
+  // pipeline (wrong colors past the first material).
+  uint64_t tev_hash = 0;
+  bool blend_enable = false, blend_subtract = false;
+  uint32_t blend_src = 1, blend_dst = 0;
+  bool color_update = true, alpha_update = true;
+  bool operator==(const PipelineKey& o) const {
+    return vs == o.vs && ps == o.ps && tev_hash == o.tev_hash &&
+           blend_enable == o.blend_enable &&
+           blend_subtract == o.blend_subtract &&
+           blend_src == o.blend_src && blend_dst == o.blend_dst &&
+           color_update == o.color_update &&
+           alpha_update == o.alpha_update;
+  }
 };
+inline uint64_t TevStagesHash(const std::vector<TevStage>& stages) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+  mix(stages.size());
+  for (const TevStage& t : stages) {
+    mix((uint64_t)t.color_a | (uint64_t)t.color_b << 8 |
+        (uint64_t)t.color_c << 16 | (uint64_t)t.color_d << 24 |
+        (uint64_t)t.alpha_a << 32 | (uint64_t)t.alpha_b << 40 |
+        (uint64_t)t.alpha_c << 48 | (uint64_t)t.alpha_d << 56);
+    mix((uint64_t)t.color_op | (uint64_t)t.alpha_op << 8 |
+        (uint64_t)t.color_bias << 16 | (uint64_t)t.alpha_bias << 24 |
+        (uint64_t)t.color_scale << 32 | (uint64_t)t.alpha_scale << 40 |
+        (uint64_t)(t.color_clamp ? 1 : 0) << 48 |
+        (uint64_t)(t.alpha_clamp ? 1 : 0) << 56);
+    mix((uint64_t)t.texcoord | (uint64_t)t.texture << 32);
+  }
+  return h;
+}
 struct PipelineKeyHash {
   size_t operator()(PipelineKey const& k) const noexcept {
     size_t h = k.vs.texcoord_count * 1315423911u ^ k.ps.tev_stages * 2654435761u ^
@@ -23,6 +56,9 @@ struct PipelineKeyHash {
          (k.vs.lighting ? 4 : 0) ^ (k.vs.fog ? 8 : 0) ^ (k.ps.fog ? 16 : 0);
     h ^= (size_t)k.ps.alpha_func << 8;
     h ^= (size_t)(k.ps.alpha_ref * 255.0f) << 16;
+    h ^= (size_t)(k.tev_hash ^ (k.tev_hash >> 32));
+    h ^= (k.blend_enable ? 0x10000 : 0) ^ (k.blend_src << 20) ^
+         (k.blend_dst << 24);
     return h;
   }
 };
@@ -32,6 +68,13 @@ inline PipelineKey KeyFor(const DrawCmd& c) {
   k.vs.texcoord_count = k.vs.texcoord_count > 8 ? 8 : k.vs.texcoord_count;
   k.ps.tev_stages = k.ps.tev_stages < 1 ? 1 : k.ps.tev_stages > 16 ? 16 : k.ps.tev_stages;
   k.ps.texture_count = k.ps.texture_count > 8 ? 8 : k.ps.texture_count;
+  k.tev_hash = TevStagesHash(c.tev);
+  k.blend_enable = c.blend_enable;
+  k.blend_subtract = c.blend_subtract;
+  k.blend_src = c.blend_src;
+  k.blend_dst = c.blend_dst;
+  k.color_update = c.color_update;
+  k.alpha_update = c.alpha_update;
   return k;
 }
 

@@ -2,15 +2,19 @@ workflows:
   blackknight-recomp-ios-spike:
     name: BlackKnightRecomp iOS (unsigned IPA)
     instance_type: mac_mini_m2
+    max_build_duration: 60
     environment:
       xcode: latest
     triggering:
       events: []  # manual only; no paid minutes without Gabe asking
     scripts:
-      - name: Static compile-risk checks (m21)
+      - name: Static compile-risk checks
         script: python3 tools/static_check.py
+      - name: Tool tests (injection/verify, synthetic only)
+        script: python3 tools/test_tools.py
       - name: Host logic tests
         script: |
+          set -eu
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j
           ctest --test-dir build --output-on-failure
@@ -18,6 +22,7 @@ workflows:
         script: clang --target=arm64-apple-ios15.0 -c runtime/platform/ios/fiber_arm64.S -o /tmp/fiber_arm64.o
       - name: Generate + build unsigned
         script: |
+          set -eu
           brew install xcodegen
           (cd ios && xcodegen generate)
           xcodebuild -list -project ios/BlackKnightRecompIOS.xcodeproj
@@ -26,11 +31,24 @@ workflows:
             -sdk iphoneos -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             -derivedDataPath build-dd build
+      - name: Verify .app (arm64, medieval icon, launcher) + package IPA
+        script: |
+          set -eu
           APP=build-dd/Build/Products/Release-iphoneos/BlackKnightRecompIOS.app
-          test -d "$APP" || { echo "ERROR: $APP missing"; exit 1; }
+          test -d "$APP" || { echo "ERROR: $APP missing"; find build-dd -name '*.app' | head; exit 1; }
+          test -f "$APP/BlackKnightRecompIOS" || { echo "ERROR: executable missing"; ls -la "$APP"; exit 1; }
+          file "$APP/BlackKnightRecompIOS" | grep -q arm64 || { echo "ERROR: executable is not arm64"; file "$APP/BlackKnightRecompIOS"; exit 1; }
+          test -f "$APP/AppIcon60x60@2x.png" || { echo "ERROR: medieval AppIcon60x60@2x.png missing from .app (white icon)"; ls -la "$APP"; exit 1; }
+          test -f "$APP/AppIcon60x60@3x.png" || { echo "ERROR: medieval AppIcon60x60@3x.png missing from .app (white icon)"; ls -la "$APP"; exit 1; }
+          test -f "$APP/Assets.car" || { echo "ERROR: Assets.car (AppIcon catalog/LaunchColor) missing from .app"; ls -la "$APP"; exit 1; }
+          plutil -p "$APP/Info.plist" | grep -q CFBundleIcons || { echo "ERROR: Info.plist CFBundleIcons missing (white icon)"; exit 1; }
+          grep -a -q "BLACK KNIGHT" "$APP/BlackKnightRecompIOS" || { echo "ERROR: medieval launcher strings missing from executable"; exit 1; }
+          grep -a -q "Standalone native" "$APP/BlackKnightRecompIOS" || { echo "ERROR: launcher standalone text missing from executable"; exit 1; }
           rm -rf Payload BlackKnightRecompIOS-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry BlackKnightRecompIOS-unsigned.ipa Payload
+          unzip -l BlackKnightRecompIOS-unsigned.ipa | grep -q "Payload/BlackKnightRecompIOS.app/AppIcon60x60@2x.png" || { echo "ERROR: icon missing from IPA"; exit 1; }
+          ls -lh BlackKnightRecompIOS-unsigned.ipa
     artifacts:
       - BlackKnightRecompIOS-unsigned.ipa

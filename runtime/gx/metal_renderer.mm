@@ -1,10 +1,12 @@
-// Metal renderer (milestone 4): real encoder draw path.
-// SubmitFIFO decodes + plans; draws carrying vertex data are uploaded to
-// shared ring buffers and encoded with cached MTLRenderPipelineStates
-// compiled from the MSL emitter (TEV combiner included). Draws without
-// vertex data (skeleton FIFO framing) are counted, not faked. Present
-// renders to the CAMetalLayer drawable; EFB/XFB copies arrive with the
-// adapted GX front-end. Apple-only; excluded from host Linux build.
+// Metal renderer (milestone 4, real EFB/XFB present m35).
+// Hardware model (WiiBrew GX Blitting Processor; Dolphin present):
+// FIFO draws encode into the EFB texture, BP 0x52 CopyEfbToXfb
+// copies the EFB rect into the XFB texture (clear-after-copy
+// honoured), VI PresentXFB scans the XFB to the CAMetalLayer
+// drawable letterboxed (16:9/4:3 per launcher). Queued draws with
+// no copy yet present from the EFB (counted fallback); no XFB and
+// no draws = blank medieval clear only. NEVER demo geometry.
+// Draws without vertex data are counted, not faked. Apple-only.
 #if defined(__APPLE__)
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -65,7 +67,35 @@ class MetalRenderer final : public IVideoBackend {
     sd.minFilter = MTLSamplerMinMagFilterLinear;
     sd.magFilter = MTLSamplerMinMagFilterLinear;
     sampler_ = [device_ newSamplerStateWithDescriptor:sd];
-    return vertex_buf_ && index_buf_ && white_tex_ && sampler_;
+    // m35 EFB (scaled guest frame) + XFB (guest-size copy target).
+    EfbXfbPlan plan = PlanEfbXfb(640, 480, cfg_.internal_scale);
+    if (!plan.valid) return false;
+    efb_w_ = plan.efb_w; efb_h_ = plan.efb_h;
+    xfb_w_ = plan.xfb_w; xfb_h_ = plan.xfb_h;
+    auto make_target = [&](uint32_t w, uint32_t h) {
+      MTLTextureDescriptor* d = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                       width:w height:h mipmapped:NO];
+      d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      d.storageMode = MTLStorageModePrivate;
+      return [device_ newTextureWithDescriptor:d];
+    };
+    efb_tex_ = make_target(efb_w_, efb_h_);
+    xfb_tex_ = make_target(xfb_w_, xfb_h_);
+    // m37 depth target: GX draws previously encoded with no depth
+    // attachment at all (painter's order for 3D level geometry).
+    {
+      MTLTextureDescriptor* d = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                       width:efb_w_ height:efb_h_
+                                   mipmapped:NO];
+      d.usage = MTLTextureUsageRenderTarget;
+      d.storageMode = MTLStorageModePrivate;
+      depth_tex_ = [device_ newTextureWithDescriptor:d];
+    }
+    efb_needs_clear_ = true; xfb_valid_ = false;
+    return vertex_buf_ && index_buf_ && white_tex_ && sampler_ &&
+           efb_tex_ && xfb_tex_ && depth_tex_;
   }
 
   // Milestone 12: execute PlanUploadExecution as real MTLTexture
@@ -131,9 +161,10 @@ class MetalRenderer final : public IVideoBackend {
   }
 
   void BeginFrame() override {
-    pending_.clear();
-    vertex_ring_.ResetFrame();
-    index_ring_.ResetFrame();
+    // m35 fix: pending draws persist until EFB copy/present.
+    // Clearing here dropped every other frame's draws under
+    // original-30 VI pacing (present every second RunFrame).
+    stats_.pending_draws = pending_.size();
   }
 
   void SubmitFIFO(const uint8_t* data, size_t size) override {
@@ -159,24 +190,92 @@ class MetalRenderer final : public IVideoBackend {
         pending_.push_back({plan[i], q.cmds()[i]});
   }
 
-  void PresentXFB() override {
-    if (!queue_ || !layer_) return;
-    id<CAMetalDrawable> drawable = [layer_ nextDrawable];
-    if (!drawable) return;
+  bool CopyEfbToXfb(const EfbCopyRequest& req) override {
+    if (!req.valid || !queue_ || !efb_tex_ || !xfb_tex_) {
+      stats_.efb_copy_rejected++;
+      return false;
+    }
     id<MTLCommandBuffer> cb = [queue_ commandBuffer];
-    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = drawable.texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    EncodePendingToEfb(cb);
+    // Copy EFB rect -> XFB texture (scaled EFB sampled down to
+    // guest-size XFB; partial rects preserve the rest of XFB).
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = xfb_tex_;
+    pass.colorAttachments[0].loadAction =
+        xfb_valid_ ? MTLLoadActionLoad : MTLLoadActionClear;
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc =
         [cb renderCommandEncoderWithDescriptor:pass];
-    for (auto& item : pending_) EncodeDraw(enc, item.first, item.second);
-    pending_.clear();
+    float scale = cfg_.internal_scale ? (float)cfg_.internal_scale : 1;
+    PresentUniforms u{};
+    u.uv_rect[0] = req.src_x * scale / (float)efb_w_;
+    u.uv_rect[1] = req.src_y * scale / (float)efb_h_;
+    u.uv_rect[2] = req.width * scale / (float)efb_w_;
+    u.uv_rect[3] = req.height * scale / (float)efb_h_;
+    EncodePresentQuad(enc, efb_tex_, u,
+                      MTLViewport{(double)req.src_x, (double)req.src_y,
+                                  (double)req.width, (double)req.height,
+                                  0, 1});
+    [enc endEncoding];
+    [cb commit];
+    xfb_valid_ = true;
+    stats_.efb_copies++;
+    stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
+    if (req.clear_enable) {
+      efb_needs_clear_ = true;
+      efb_clear_ = MTLClearColorMake(req.clear_r / 255.0,
+                                     req.clear_g / 255.0,
+                                     req.clear_b / 255.0,
+                                     req.clear_a / 255.0);
+    }
+    stats_.pending_draws = pending_.size();
+    return true;
+  }
+
+  void PresentXFB() override {
+    if (!queue_ || !layer_) return;
+    PresentKind kind = DecidePresent(xfb_valid_, pending_.size());
+    id<CAMetalDrawable> drawable = [layer_ nextDrawable];
+    if (!drawable) return;
+    id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+    if (kind == PresentKind::kFifoFallback) {
+      // FIFO draws queued, no BP copy seen: encode to EFB and
+      // present it (counted) instead of black-screening boot.
+      EncodePendingToEfb(cb);
+      stats_.fallback_presents++;
+    }
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    // Blank = deep medieval crimson, matching the launcher panel.
+    pass.colorAttachments[0].clearColor =
+        kind == PresentKind::kBlankMedieval
+            ? MTLClearColorMake(0.23, 0.02, 0.05, 1)
+            : MTLClearColorMake(0, 0, 0, 1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc =
+        [cb renderCommandEncoderWithDescriptor:pass];
+    if (kind != PresentKind::kBlankMedieval) {
+      double dw = drawable.texture.width, dh = drawable.texture.height;
+      PresentRect r = Letterbox(dw, dh, cfg_.widescreen);
+      PresentUniforms u{};
+      u.uv_rect[0] = 0; u.uv_rect[1] = 0;
+      u.uv_rect[2] = 1; u.uv_rect[3] = 1;
+      EncodePresentQuad(
+          enc, kind == PresentKind::kXfb ? xfb_tex_ : efb_tex_, u,
+          MTLViewport{r.x, r.y, r.w, r.h, 0, 1});
+      if (kind == PresentKind::kXfb) stats_.xfb_presents++;
+    } else {
+      stats_.blank_presents++;
+    }
     [enc endEncoding];
     [cb presentDrawable:drawable];
     [cb commit];
     stats_.frames_presented++;
+    stats_.pending_draws = pending_.size();
   }
 
   void Shutdown() override {
@@ -187,6 +286,9 @@ class MetalRenderer final : public IVideoBackend {
     index_buf_ = nil;
     white_tex_ = nil;
     sampler_ = nil;
+    efb_tex_ = nil; xfb_tex_ = nil; depth_tex_ = nil;
+    present_pipeline_ = nil;
+    xfb_valid_ = false; efb_needs_clear_ = true;
     queue_ = nil;
     device_ = nil;
     layer_ = nil;
@@ -195,6 +297,94 @@ class MetalRenderer final : public IVideoBackend {
 
  private:
   static constexpr size_t kRingBytes = 4 * 1024 * 1024;
+  struct PresentUniforms { float uv_rect[4]; };
+
+  // Encode every queued FIFO draw into the EFB texture. Load
+  // action clears only when hardware would (first frame or after
+  // a clear-after-copy); otherwise draws accumulate like GX.
+  void EncodePendingToEfb(id<MTLCommandBuffer> cb) {
+    if (pending_.empty() && !efb_needs_clear_) return;
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = efb_tex_;
+    pass.colorAttachments[0].loadAction =
+        efb_needs_clear_ ? MTLLoadActionClear : MTLLoadActionLoad;
+    pass.colorAttachments[0].clearColor = efb_clear_;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = depth_tex_;
+    pass.depthAttachment.loadAction =
+        efb_needs_clear_ ? MTLLoadActionClear : MTLLoadActionLoad;
+    pass.depthAttachment.clearDepth = 1.0;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc =
+        [cb renderCommandEncoderWithDescriptor:pass];
+    [enc setViewport:MTLViewport{0, 0, (double)efb_w_, (double)efb_h_,
+                                 0, 1}];
+    vertex_ring_.ResetFrame();
+    index_ring_.ResetFrame();
+    for (auto& item : pending_) EncodeDraw(enc, item.first, item.second);
+    pending_.clear();
+    [enc endEncoding];
+    efb_needs_clear_ = false;
+  }
+
+  id<MTLRenderPipelineState> PresentPipeline() {
+    if (present_pipeline_) return present_pipeline_;
+    // Fullscreen present quad sampling EFB/XFB (copy + VI scanout).
+    // This is the framebuffer blit, not demo geometry: it only
+    // ever shows guest EFB/XFB pixels.
+    static const char* src = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct PresentUniforms { float4 uv_rect; };
+struct PresentOut { float4 pos [[position]]; float2 uv; };
+vertex PresentOut bkr_present_vertex(
+    uint id [[vertex_id]],
+    constant PresentUniforms& u [[buffer(0)]]) {
+  float2 p = float2((id << 1) & 2, id & 2);
+  PresentOut o;
+  o.pos = float4(p * 2.0 - 1.0, 0, 1);
+  float2 q = min(p, 1.0);
+  o.uv = u.uv_rect.xy + float2(q.x, 1.0 - q.y) * u.uv_rect.zw;
+  return o;
+}
+fragment float4 bkr_present_fragment(
+    PresentOut in [[stage_in]],
+    texture2d<float> tex [[texture(0)]],
+    sampler smp [[sampler(0)]]) {
+  return tex.sample(smp, in.uv);
+}
+)MSL";
+    NSError* err = nil;
+    id<MTLLibrary> lib = [device_
+        newLibraryWithSource:[NSString stringWithUTF8String:src]
+                     options:nil error:&err];
+    if (!lib) return nil;
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction =
+        [lib newFunctionWithName:@"bkr_present_vertex"];
+    desc.fragmentFunction =
+        [lib newFunctionWithName:@"bkr_present_fragment"];
+    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    present_pipeline_ =
+        [device_ newRenderPipelineStateWithDescriptor:desc error:&err];
+    return present_pipeline_;
+  }
+
+  void EncodePresentQuad(id<MTLRenderCommandEncoder> enc,
+                         id<MTLTexture> tex, const PresentUniforms& u,
+                         MTLViewport viewport) {
+    id<MTLRenderPipelineState> ps = PresentPipeline();
+    if (!ps || !tex) return;
+    [enc setRenderPipelineState:ps];
+    [enc setViewport:viewport];
+    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+    [enc setFragmentTexture:tex atIndex:0];
+    [enc setFragmentSamplerState:sampler_ atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+            vertexStart:0 vertexCount:4];
+  }
 
   id<MTLRenderPipelineState> PipelineFor(const PipelineKey& key,
                                          const DrawCmd& cmd) {
@@ -217,6 +407,37 @@ class MetalRenderer final : public IVideoBackend {
     desc.vertexFunction = [vs_lib newFunctionWithName:@"bkr_vertex"];
     desc.fragmentFunction = [fs_lib newFunctionWithName:@"bkr_fragment"];
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    // m37 GX blend state (BP 0x41) + color/alpha update masks.
+    {
+      auto factor = [](uint32_t f) {
+        switch (f) {
+          case 0: return MTLBlendFactorZero;
+          case 1: return MTLBlendFactorOne;
+          case 2: return MTLBlendFactorDestinationColor;
+          case 3: return MTLBlendFactorOneMinusDestinationColor;
+          case 4: return MTLBlendFactorSourceAlpha;
+          case 5: return MTLBlendFactorOneMinusSourceAlpha;
+          case 6: return MTLBlendFactorDestinationAlpha;
+          default: return MTLBlendFactorOneMinusDestinationAlpha;
+        }
+      };
+      auto* att = desc.colorAttachments[0];
+      att.blendingEnabled = key.blend_enable;
+      att.rgbBlendOperation = key.blend_subtract
+          ? MTLBlendOperationReverseSubtract : MTLBlendOperationAdd;
+      att.alphaBlendOperation = att.rgbBlendOperation;
+      att.sourceRGBBlendFactor = factor(key.blend_src);
+      att.destinationRGBBlendFactor = factor(key.blend_dst);
+      att.sourceAlphaBlendFactor = factor(key.blend_src);
+      att.destinationAlphaBlendFactor = factor(key.blend_dst);
+      MTLColorWriteMask mask = MTLColorWriteMaskNone;
+      if (key.color_update)
+        mask |= MTLColorWriteMaskRed | MTLColorWriteMaskGreen |
+                MTLColorWriteMaskBlue;
+      if (key.alpha_update) mask |= MTLColorWriteMaskAlpha;
+      att.writeMask = mask;
+    }
     // Vertex layout (m17): pos4 @0, color4 @16, uv mirror @32,
     // uvs[8] @40 (8B each), normal4 @104, stride 120.
     MTLVertexDescriptor* vd = [[MTLVertexDescriptor alloc] init];
@@ -261,10 +482,57 @@ class MetalRenderer final : public IVideoBackend {
     vu.fog_params[0] = 0.0f;
     vu.fog_params[1] = 1.0f;
     PSUniforms pu{};
+    // m37 real TEV register/konst/fog colors from the BP snapshot
+    // (were hardcoded 1.0: every konst/reg-colored surface white).
     for (int i = 0; i < 4; i++) {
-      pu.tev_c0[i] = pu.tev_c1[i] = pu.tev_c2[i] = pu.konst[i] = 1.0f;
+      pu.tev_c0[i] = cmd.tev_c0[i];
+      pu.tev_c1[i] = cmd.tev_c1[i];
+      pu.tev_c2[i] = cmd.tev_c2[i];
+      pu.konst[i] = cmd.konst[i];
+      pu.fog_color[i] = cmd.fog_color[i];
     }
     [enc setRenderPipelineState:ps];
+    // m37 per-draw depth/scissor/viewport/cull.
+    {
+      MTLDepthStencilDescriptor* dd =
+          [[MTLDepthStencilDescriptor alloc] init];
+      auto cmp = [](uint32_t f) {
+        switch (f) {
+          case 0: return MTLCompareFunctionNever;
+          case 1: return MTLCompareFunctionLess;
+          case 2: return MTLCompareFunctionEqual;
+          case 3: return MTLCompareFunctionLessEqual;
+          case 4: return MTLCompareFunctionGreater;
+          case 5: return MTLCompareFunctionNotEqual;
+          case 6: return MTLCompareFunctionGreaterEqual;
+          default: return MTLCompareFunctionAlways;
+        }
+      };
+      dd.depthCompareFunction =
+          cmd.depth_test ? cmp(cmd.depth_func)
+                         : MTLCompareFunctionAlways;
+      dd.depthWriteEnabled = cmd.depth_update;
+      [enc setDepthStencilState:
+               [device_ newDepthStencilStateWithDescriptor:dd]];
+      float scale = cfg_.internal_scale ? (float)cfg_.internal_scale : 1;
+      double sx = cmd.scissor[0] * scale, sy = cmd.scissor[1] * scale;
+      double sw = cmd.scissor[2] * scale, sh = cmd.scissor[3] * scale;
+      if (sx < 0) { sw += sx; sx = 0; }
+      if (sy < 0) { sh += sy; sy = 0; }
+      if (sx + sw > efb_w_) sw = efb_w_ - sx;
+      if (sy + sh > efb_h_) sh = efb_h_ - sy;
+      if (sw > 0 && sh > 0)
+        [enc setScissorRect:MTLScissorRect{(NSUInteger)sx, (NSUInteger)sy,
+                                           (NSUInteger)sw,
+                                           (NSUInteger)sh}];
+      [enc setViewport:MTLViewport{cmd.viewport[0] * scale,
+                                   cmd.viewport[1] * scale,
+                                   cmd.viewport[2] * scale,
+                                   cmd.viewport[3] * scale, 0, 1}];
+      [enc setCullMode:cmd.cull_mode == 1 ? MTLCullModeFront
+                       : cmd.cull_mode == 2 ? MTLCullModeBack
+                                            : MTLCullModeNone];
+    }
     [enc setVertexBuffer:vertex_buf_ offset:voff atIndex:0];
     [enc setVertexBytes:&vu length:sizeof(vu) atIndex:1];
     [enc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
@@ -316,6 +584,11 @@ class MetalRenderer final : public IVideoBackend {
   id<MTLBuffer> index_buf_ = nil;
   id<MTLTexture> white_tex_ = nil;
   id<MTLSamplerState> sampler_ = nil;
+  id<MTLTexture> efb_tex_ = nil, xfb_tex_ = nil, depth_tex_ = nil;
+  id<MTLRenderPipelineState> present_pipeline_ = nil;
+  uint32_t efb_w_ = 640, efb_h_ = 480, xfb_w_ = 640, xfb_h_ = 480;
+  bool efb_needs_clear_ = true, xfb_valid_ = false;
+  MTLClearColor efb_clear_ = MTLClearColorMake(0, 0, 0, 1);
   CAMetalLayer* layer_ = nil;
 };
 }  // namespace

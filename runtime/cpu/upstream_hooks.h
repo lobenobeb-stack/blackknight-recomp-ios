@@ -7,8 +7,7 @@
 // upstream_hooks.cpp defines all of them against this port's seams
 // (MmioBus, WPAD packing, masked arena). Anything not yet backed by
 // a real subsystem is COUNTED in HookDiagnostics and reported --
-// never silently faked as success. Known counted gates: guest
-// thread context switch (OSSave/Load/InitContext fiber semantics),
+// never silently faked as success. Known counted gates:
 // interpreter fallback for non-recompiled code (HOME-menu RSO),
 // exact fres/frsqrte Gekko tables (host 1/x, 1/sqrt approx here),
 // WPAD speaker stream decode, MMIO device blocks not registered.
@@ -36,6 +35,11 @@ struct HookDiagnostics {
   uint64_t os_reports = 0, os_panics = 0, os_fatals = 0;
   uint64_t wpad_reads = 0, wpad_callbacks_queued = 0,
            wpad_callbacks_fired = 0;
+  // m37: KPAD samples, sampling callbacks, context switches,
+  // interrupt deliveries that found no guest vector handler.
+  uint64_t kpad_reads = 0, sampling_callbacks_fired = 0;
+  uint64_t context_switches = 0, context_creates = 0;
+  uint64_t irq_no_handler = 0, retrace_clock_ticks = 0;
 };
 const HookDiagnostics& GetHookDiagnostics();
 void ResetHookDiagnostics();
@@ -62,6 +66,23 @@ uint32_t Decrementer();
 // Fire queued WPAD async callbacks (connect/extension/info/dpd/
 // extension-control/speaker) into guest code. Returns count fired.
 size_t PumpWpadCallbacks(PPCContext& ctx, uint8_t* base);
+// m37: fire the channel-0 WPAD sampling callback once (session
+// pumps this per frame; before m37 it was stored and never fired,
+// so games sampling input only from the callback saw no A/+).
+size_t FireSamplingCallback(PPCContext& ctx, uint8_t* base);
+// PI cause&mask level from Hollywood -> g_ppcIrqPending.
+void SetIrqPending(bool pending);
+// Guest self-clocking retrace: while enabled, ppc_check_irq (hit at
+// guest loop backedges) advances the retrace count + fires on_tick
+// at 60Hz wall time, so a guest blocked inside one generated call
+// waiting for VI retrace still progresses. Session owns present /
+// input; on_tick only bumps Hollywood VI/PI state.
+void SetGuestClock(bool enabled, std::function<void()> on_tick);
+// Clear per-session hook state (WPAD callbacks/formats, KPAD prev
+// buttons, guest thread fibers, pending IRQs) on Play restart so
+// stale guest callback addresses never fire into a new session.
+// The generated-function registry is link-time state and stays.
+void ResetHookSessionState();
 }  // namespace bkr
 
 // The 33 ovr_* overrides (defined in upstream_hooks.cpp).

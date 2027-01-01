@@ -1,13 +1,174 @@
-# Status — 2026-12-31 (milestones 32-33: medieval launcher/icon fix + real DOL boot load; Gabe approved preview, real not demo; no ISO importer)
+# Status — 2027-01-01 (milestone 37: boot->first-level audit; Gabe reports launcher + title/menu booting, first level no)
 
-Honest status: **NOT playable yet. No first-level proof. iPhone
-launcher/icon/background reported broken by Gabe on m31 build; m32
-fixes wiring, device re-test pending. Placeholder/public build
-still refuses guest execution -- final playable IPA needs private
-Mac build linking his generated code+adapter, injection, SideStore
-boot to title/menu/first level.**
+Honest status: **NOT playable yet, no first-level proof. Gabe
+reports launcher + title/menu booting on iPhone, first level does
+not load yet. m37 audits/fixes the boot->first-level gates below;
+device re-test pending. Medieval crimson/gold launcher + blank
+present preserved; no emulator/ISO importer/JIT/triangle.**
 
 ## Done
+- Milestone 37 (final audit part B: runtime/**, BKRBridge,
+  CMakeLists, test_milestone37; root causes found in code):
+  - **WGP width corruption**: MMIO was 32-bit RMW, so every guest
+    st8/st16 to the GX write-gather pipe emitted 4 FIFO bytes.
+    Bus is width-aware end to end; WGP appends exactly 1/2/4 BE
+    bytes, other regs lane-merge without RMW side effects.
+  - **IOS IPC never serviced**: CD000000 aliased CP status (read
+    0), so IOS_Open(/dev/di|/dev/fs) polled ack forever; no IPC
+    parser existed. Hollywood IPC mailbox (MSG/CTRL/ARMMSG) now
+    synchronously services requests via new runtime/ios/ios_hle.h:
+    /dev/di DVDLowRead/cover/status/partition/disc-id, /dev/fs
+    ISFS over the NAND save container (open/read/write/seek/
+    create/delete/readdir/getusage ioctl+ioctlv), /dev/es title
+    id, /dev/stm; unknown counted with real IOS errors.
+  - **PI cause never asserted**: PI was a generic store. Cause is
+    now recomputed from device levels (DI/VI/PE token+finish/CP/
+    AI/DSP/IPC), mask stored, ack clears deasserted lines,
+    g_ppcIrqPending driven; ppc_check_irq delivers into the guest
+    0x80000500/0x80000900 vector when recompiled (was: clear +
+    count). VI DI0-3 status, PE token/finish regs, CP token,
+    DSP mailbox busy-ack + control + ARAM DMA, AI AICR/AISCNT/
+    AIIT, DI disc-id/seek/unknown-DEINT all backed. Guest
+    self-clocking retrace in ppc_check_irq (60Hz wall) so a guest
+    blocked in one generated call waiting VI still progresses.
+  - **PE events never drained**: session now drains Gabe gx_fifo
+    pe_events in order into PI lines (GXSetDrawDone/token sync).
+    **EFB copies**: ordered ring in gx_fifo; every copy in a chunk
+    executes (was last-copy only).
+  - **KPAD/WPAD input gates**: KPADReadCore was a counted no-op
+    (stale buttons); now fills KPADStatus hold/trig/release/accel/
+    stick/dev/valid + Nunchuk C/Z (PadState gained C/Z; guard=Z).
+    Connect/extension callback channel bug (read after overwrite)
+    fixed; session pumps queued + sampling callbacks per frame
+    (sampling was stored, never fired).
+  - **Guest threads never ran**: OSInit/Save/LoadContext were
+    counted no-ops. Now OSContext serialization + host fiber per
+    guest context, PPCContext snapshot/restore around switches,
+    r3=1 resume convention; weak fiber symbols + CMake OBJECT
+    library so the backend actually links. CpuContext carries
+    msr/fpscr/GQR/SPRG/ps1 across adapter calls (was reset to 0,
+    EE off); entry msr = EE|FP|ME|IR|DR|RI.
+  - **Boot info**: MEM1/MEM2 size + bus/core clocks installed
+    (zero clocks break OS time/DVD timeouts); FST placement
+    avoids DOL sections/BSS; DOL BSS cleared before sections so
+    overlap cannot wipe data; zero-length guest transfers ok.
+  - **Textures**: content-hash re-upload when guest texels change
+    under the same identity + invalidation on DI/FS DMA (level
+    load address reuse was stale). AI PCM partial-tail carry.
+  - **Metal per-draw state**: BP depth/blend/cull/scissor + XF
+    viewport decoded into DrawCmd; depth target + depth/blend/
+    scissor/viewport/cull encoded; TEV reg/konst/fog colors real
+    (were hardcoded 1.0); pipeline key hashes TEV stage contents
+    + blend (same stage count shared wrong shader before).
+  - Restart hygiene: hook callbacks/fibers, Hollywood regs, FIFO
+    snapshots, texture identities reset on Play; failed-Start
+    cleanup in Shutdown. Bridge detail adds KPAD/IPC/PE/IRQ +
+    ovr-unimpl (excl. KPAD approx gate) + last ovr PC; bridge
+    self-test covers WGP width/IPC/PI. Medieval blank preserved.
+  - Tests: fresh Release ctest 37/37 (new test_milestone37:
+    WGP width, boot clocks, PI/VI ack, IPC DI/FS save/readdir/
+    getusage/ES/unknown, PE drain + 2 EFB copies/chunk, texture
+    re-upload, KPAD trig, connect/sampling callbacks, IRQ vector
+    delivery, OS context fiber switch, GX state/TEV key, DOL BSS).
+  - Remaining gaps (honest): Swift/Metal/ObjC++ macOS compile
+    CI-gated (depth/blend encode unproven on device); KPAD exact
+    filtering/orientation/DPD counted approx; TEV dest-reg +
+    per-stage konst selection approximated (stage-0 konst);
+    DSP ucode handshake/AX voice mixing via mailbox not exact
+    (AI DMA PCM path real); EFB copy to guest RAM YUV422 not
+    written; paletted mips level-0; interpreter/RSO fallback
+    counted; private generated build + first-level iPhone proof
+    pending: push -> CI -> inject -> SideStore -> title -> A/+ ->
+    story/first level, report detail line if it stalls.
+- Milestone 36 (DolphiniOS study: OatmealDome/dolphin-ios public
+  repo + release notes; patterns only, no code copied; standalone
+  medieval launcher kept, no emulator/ISO importer/JIT/triangle):
+  Game Mode plist keys (GCSupportsGameMode + LSSupportsGameMode),
+  CADisableMinimumFrameDurationOnPhone, full-screen, games
+  category; 60Hz FramePacer (120Hz displays don't double-run
+  guest, catch-up cap 3 with counted drops, VI-skip style);
+  scenePhase pause/resume keeping last XFB; thermal/low-power
+  quality cap at Play (serious heat -> 1x + original-30);
+  FPS/diagnostics overlay toggle; touch haptics toggle;
+  AVAudioSession interruption/route/engine-config observers
+  restart audio (previously only a comment claimed this);
+  docs/DOLPHINIOS_PATTERNS.md adapted-vs-rejected table + why
+  AOT/no-JIT/tap-Play is the value vs DolphiniOS JIT enablers.
+  Rejected: JIT/Cached Interpreter, software list/disc/NAND
+  import, save-state slots (not serializable, never faked).
+  Tests: ctest 36/36 (new test_milestone36 pacer/thermal).
+- Milestone 35 (everything audit + real present; research: WiiBrew
+  Hardware/GX Blitting Processor -- BP 0x49/0x4a EFB rect, 0x4b XFB
+  dest addr>>5, 0x4d stride, 0x52 copy control bit14 execute /
+  bit11 clear; Dolphin GX model -- FIFO draws -> EFB, EFB copy ->
+  XFB, VI scans XFB out):
+  - **No triangle**: MetalSpikeView.swift deleted; GameMetalView
+    ticks the guest frame and clears deep medieval crimson only
+    when boot is blocked/guest stopped. Static check bans
+    spike_vertex/spike_fragment/MetalSpikeView/demo draws in app.
+  - **Real EFB/XFB Metal present**: FIFO draws encode into a scaled
+    EFB texture (accumulate, clear only first frame / after
+    clear-after-copy with BP clear color), BP 0x52 CopyEfbToXfb
+    copies the rect to the XFB texture, VI PresentXFB scans XFB
+    letterboxed 16:9/4:3 (launcher widescreen now actually wired
+    through bridge->session->renderer). No copy yet + queued draws
+    = counted EFB fallback present; no XFB/draws = blank medieval.
+  - **Pending-draw bug fixed**: BeginFrame cleared pending draws,
+    dropping every other frame under original-30 VI pacing.
+  - **Texture upload wired**: session decodes guest texels per map
+    plan (Gabe gx_decode_rgba8 mip chains; paletted level-0 via
+    TLUT bound decode) and uploads once per identity; previously
+    UploadTexture was never called, every textured draw white-
+    fell-back. FIFO guest_read/guest_write callbacks wired to the
+    masked arena (indexed geometry/display lists/TLUT/textures
+    previously failed guest reads).
+  - **FPS honest**: wall-interval between RunFrame starts + VI
+    present-interval EMA (was RunFrame duration = inflated).
+    Bridge detail shows fps/present-fps/EFB copies/XFB size/tex
+    uploads+errors alongside m34 counts.
+  - Input: held controller swing pulses once (edge), not every
+    frame. Audio: AVAudioSession playback category (silent switch
+    no longer mutes game). Saves: crashed-write .tmp orphans
+    cleaned on session start, real saves untouched. Loading: DI
+    zero-length transfer no longer errors. Static check error
+    exit moved after m33-m35 checks (they previously never failed
+    the build). CMake target renamed bkr_spike -> bkr_runtime.
+  - Tests: fresh Release ctest 35/35 (new test_milestone35:
+    present decision, copy clamp/clear decode, session FIFO draw
+    + BP texture upload + BP copy -> XFB present, blank/fallback
+    present, swing edge, FPS intervals, save orphan cleanup).
+  - Remaining gaps (honest): Swift/Metal macOS compile CI-gated;
+    depth/blend/scissor/viewport per-draw state not yet encoded
+    in Metal pipeline (TEV/alpha/fog are); paletted mip chains
+    level-0 only; EFB copy to guest RAM YUV422 not written (XFB
+    texture present only); exact DSP timing/filter simplified;
+    private generated build + first-level iPhone proof pending.
+- Milestone 34 (first-level gate; root causes found in code, not
+  guessed: session never called SetPadProvider/SetMmioBus/
+  SetRetraceCount, disc_fs was never opened, no FST/boot-info in
+  guest RAM, GX FIFO write-gather pipe had no MMIO block, touch UI
+  had no +/START/-/dpad, controller menu/dpad/triggers unfed):
+  runtime/hw/hollywood.h registers CP/PE/VI/PI/MI/DSP/DI/WGP blocks
+  (CC+CD mirrors) -- WGP words accumulate BE -> session FIFO->Metal
+  flush/frame, DI DICMDBUF/DIMAR/DILENGTH/DICR DVDLowRead 0x71 DMA
+  from injected GameData extents into guest RAM (DISR complete/
+  error bits, counted), DSP DMA AI PCM BE s16 32k -> SRC 48k ->
+  AVAudioEngine, CP status drained, generic regs store/read counted
+  (no MMIO fault-stall). Session opens GameData/files via Gabe
+  disc_fs + synthesized FST, installs FST at 0x81600000 + low-mem
+  disc-id/arena/FST words, wires pad provider (cached per-frame
+  pad) + MMIO bus + retrace, A/+ edge counts, measured FPS EMA,
+  counted DI/FS reads + save write/read/probe service (missing =
+  NOT_FOUND). Touch + START/-/dpad added; controller menu=+,
+  options=-, dpad, triggers guard/swing. Bridge passes
+  GameData/files root, detail line shows fps/frames/steps/FIFO
+  draws+WGP/presents/audio/DI/disc/FST/saves/A/+/WPAD/MMIO/ovr-
+  unimpl/uncovered. Tests: fresh Release ctest 34/34 (new
+  test_milestone34 synthetic disc tree: FST low-mem, DI DMA, FS
+  level read, WGP, AI PCM, edges, FPS, saves). Swift/Metal macOS
+  compile CI-gated; first level still needs Gabe device re-test:
+  push -> Codemagic -> inject -> SideStore -> title -> A/+ ->
+  story/first level, report detail line if it stalls.
 - Milestones 32-33 (integrated into existing project, Gabe WiiNative
   modules/launcher preserved; no game/generated/artwork data here):
   m32 medieval crimson/gold launcher finalized per approved preview:
@@ -139,8 +300,7 @@ boot to title/menu/first level.**
   injected GameData + PrivateManifest.json, builds dispatch from
   linked module, attachLayer/tickPlayFrame/stopPlay + touch and
   GameController feeds; Swift Play configures scale/native60,
-  MTKView attaches layer + ticks guest frame per draw (spike
-  triangle only when session not running), TouchControls feed the
+  MTKView attaches layer + ticks guest frame per draw (blank medieval clear only when session not running), TouchControls feed the
   bridge, GameView polls GCController at 60Hz, status label shows
   honest stage/uncovered PC. static_check extended (tools present,
   no generated_adapter.cpp in repo, GameController framework,
@@ -238,7 +398,7 @@ boot to title/menu/first level.**
   bundle, gradient fallback stated in header; no artwork pulled).
   All integrated WiiNative modules (wpad_hle, gx_texture,
   gx_fifo, disc_fs, gx_metal, gx_softfb) are wired in BOTH
-  CMake bkr_spike and ios/project.yml app target (verified).
+  CMake bkr_runtime (was bkr_spike) and ios/project.yml app target (verified).
   Unavailable/coupled honestly: only other WiiNative source on
   this machine is workspace/wiinative-fix/game_session.c (+tests,
   duplicate wpad_hle.c) without game_session.h/disc_fs.h/
@@ -373,7 +533,7 @@ boot to title/menu/first level.**
   copy, VI scanout) and its dependency gx_metal.c/.h (XF transform,
   TEV config, alpha-test decode, pipeline-from-BP, texture cache)
   copied verbatim into runtime/wiinative/ (only adaptation: extern
-  "C" guards in both headers), compiled into CMake bkr_spike + iOS
+  "C" guards in both headers), compiled into CMake bkr_runtime (was bkr_spike) + iOS
   app target, regression test_milestone8 (alpha-test canonical
   0x3F0000, legacy triangle raster, EFB copy, guest YUV422 copy with
   unwritten row padding, VI scanout round-trip, bad-write failure,
@@ -386,7 +546,7 @@ boot to title/menu/first level.**
   runtime/game/disc_fs.c/.h (DI/FS backing: traversal-safe resolve,
   handles, synthesized FST + virtual-offset reads) copied verbatim
   into runtime/wiinative/ (only adaptation: extern "C" guard in
-  gx_fifo.h), compiled into CMake bkr_spike + iOS app target,
+  gx_fifo.h), compiled into CMake bkr_runtime (was bkr_spike) + iOS app target,
   regression test_milestone7 (viewport/scissor/NOP/truncated FIFO;
   synthetic-tree disc open/read/FST/offset, traversal rejected).
   Both compile to Mach-O arm64 (arm64-apple-ios15.0, stub libc;
@@ -397,7 +557,7 @@ boot to title/menu/first level.**
   copied verbatim into runtime/wiinative/ (only adaptations: include
   path to extracted wii_hle_input.h button/input struct from his
   wii_hle.h, extern "C" guard in gx_texture.h), compiled into both
-  CMake bkr_spike and the iOS app target (project.yml), regression
+  CMake bkr_runtime (was bkr_spike) and the iOS app target (project.yml), regression
   test_milestone6 (traps/pack/swing/dispatch/probe, I8/CMPR/C4-TLUT).
   Both C files compile to Mach-O arm64 (arm64-apple-ios15.0,
   freestanding stub libc; full SDK compile still CI-gated). Larger

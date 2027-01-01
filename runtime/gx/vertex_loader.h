@@ -10,6 +10,7 @@
 // is reported, not silently approximated as a pass.
 #pragma once
 #include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -202,6 +203,65 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
     }
     out.vs.fog = out.ps.fog = cfg.fog.enabled != 0;
     out.vs.lighting = cfg.lighting.enabled != 0;
+    // m37: TEV register/konst/fog colors from the snapshot config
+    // (encoder previously hardcoded all of them to 1.0).
+    for (int k = 0; k < 4; k++) {
+      out.tev_c0[k] = cfg.reg_color[1][k];
+      out.tev_c1[k] = cfg.reg_color[2][k];
+      out.tev_c2[k] = cfg.reg_color[3][k];
+      out.fog_color[k] = k < 3 ? cfg.fog.color[k] : 1.0f;
+    }
+    if (cfg.stage_count) {
+      // kcsel 0-7 = K0-K3 rgb variants, 8-11 alpha; approximate
+      // with the selected konst register (documented in STATUS).
+      unsigned sel = cfg.stages[0].kcsel & 3;
+      for (int k = 0; k < 4; k++) out.konst[k] = cfg.konst[sel][k];
+    }
+  }
+  // m37 BP depth/blend/cull/scissor + XF viewport decode.
+  {
+    uint32_t zmode = snap.bp[0x40];
+    out.depth_test = (zmode & 1u) != 0;
+    out.depth_func = (zmode >> 1) & 7u;
+    out.depth_update = (zmode & 0x10u) != 0;
+    uint32_t blend = snap.bp[0x41];
+    out.blend_enable = (blend & 1u) != 0;
+    out.blend_dst = (blend >> 2) & 7u;
+    out.blend_src = (blend >> 5) & 7u;
+    out.blend_subtract = (blend & 0x100u) != 0;
+    uint32_t pe_ctrl = snap.bp[0x43];
+    if (pe_ctrl) {
+      out.color_update = (pe_ctrl & 1u) != 0;
+      out.alpha_update = (pe_ctrl & 2u) != 0;
+    }
+    out.cull_mode = (snap.bp[0x00] >> 14) & 3u;
+    auto sc = [](uint32_t v, int shift) {
+      int c = (int)((v >> shift) & 0x7FFu) - 342;
+      return (float)(c < 0 ? 0 : c);
+    };
+    if (snap.bp[0x20] || snap.bp[0x21]) {
+      float x0 = sc(snap.bp[0x20], 0), y0 = sc(snap.bp[0x20], 12);
+      float x1 = sc(snap.bp[0x21], 0), y1 = sc(snap.bp[0x21], 12);
+      if (x1 > x0 && y1 > y0) {
+        out.scissor[0] = x0; out.scissor[1] = y0;
+        out.scissor[2] = x1 - x0 + 1; out.scissor[3] = y1 - y0 + 1;
+      }
+    }
+    auto xf_f = [&](int idx) {
+      float f;
+      uint32_t u = snap.xf[0x1000 + idx];
+      std::memcpy(&f, &u, 4);
+      return f;
+    };
+    float wd = xf_f(0x1A), ht = xf_f(0x1B);
+    float xo = xf_f(0x1E), yo = xf_f(0x1F);
+    if (wd > 0 && ht > 0 && std::isfinite(wd) && std::isfinite(ht) &&
+        std::isfinite(xo) && std::isfinite(yo)) {
+      out.viewport[0] = xo - wd;
+      out.viewport[1] = yo - ht;
+      out.viewport[2] = 2 * wd;
+      out.viewport[3] = 2 * ht;
+    }
   }
   uint32_t tc = 1;
   for (auto& t : out.tev) if (t.texcoord + 1 > tc) tc = t.texcoord + 1;
@@ -219,6 +279,8 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
     auto plan = PlanTextureUploadBp(snap.bp, map);
     if (plan.valid) {
       out.map_texture_ids[map] = plan.texture_id;
+      out.map_texture_plans[map] = plan;
+      out.map_plan_mask |= (uint8_t)(1u << map);
       st.maps_bound++;
     } else {
       st.maps_unbound++;
