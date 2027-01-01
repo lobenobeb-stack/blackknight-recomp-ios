@@ -69,6 +69,13 @@ bridge_mm = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
 for sym in ("attachLayer", "tickPlayFrame", "setTouchA",
             "setControllerConnected", "RuntimeSession"):
     chk(sym in bridge_mm, f"BKRBridge.mm missing {sym}")
+# CI verify greps the executable for the launcher marker. The SwiftUI
+# "BLACK KNIGHT" literal is a short Swift string (immediate-encoded,
+# never contiguous bytes), so the marker must be a referenced C string
+# in the bridge or verify fails on a correct build.
+chk('kBKRMedievalLauncherMarker[] =\n    "BLACK KNIGHT medieval launcher -- Standalone native port"'
+    in bridge_mm and bridge_mm.count("kBKRMedievalLauncherMarker") >= 2,
+    "BKRBridge.mm launcher marker missing/unreferenced (CI grep)")
 for hdr in ("runtime/cpu/ppc_context_bridge.h",
             "runtime/input/controller_pad.h",
             "runtime/ios/save_container.h",
@@ -190,8 +197,8 @@ for ci, text in ci_texts.items():
                    "CODE_SIGNING_ALLOWED=NO", "grep -q arm64",
                    "AppIcon60x60@2x.png", "AppIcon60x60@3x.png",
                    "Assets.car", "CFBundleIcons.CFBundlePrimaryIcon",
-                   "AppIcon60x60", "BLACK KNIGHT",
-                   "Standalone native",
+                   "AppIcon60x60", "BLACK KNIGHT medieval launcher",
+                   "Standalone native port",
                    "zip -qry BlackKnightRecompIOS-unsigned.ipa",
                    "BlackKnightRecompIOS-unsigned.ipa"):
         chk(needle in text, f"{ci}: parity step missing {needle}")

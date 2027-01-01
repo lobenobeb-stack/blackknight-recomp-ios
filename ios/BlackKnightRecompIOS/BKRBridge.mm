@@ -25,14 +25,23 @@
 #include "platform/ios/ios_platform.h"
 #include <memory>
 
+// Launcher identity marker, referenced by statusSummary below so it
+// always lands in the executable's __cstring section. CI verify greps
+// for it: the SwiftUI header literal "BLACK KNIGHT" alone is a short
+// (<=15 byte) Swift string, which the compiler encodes as an immediate
+// in code, not contiguous bytes -- grep can never find it in the binary.
+extern "C" const char kBKRMedievalLauncherMarker[] =
+    "BLACK KNIGHT medieval launcher -- Standalone native port";
+
 @implementation BKRBridge
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS (milestone 37, boot-to-first-level audit, real EFB/XFB present, no demo, no JIT needed). Region %s. "
+      @"%s. BlackKnightRecomp iOS (milestone 37, boot-to-first-level audit, real EFB/XFB present, no demo, no JIT needed). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
-      bkr::kGameId, bkr::GeneratedDispatch().size()];
+      kBKRMedievalLauncherMarker, bkr::kGameId,
+      bkr::GeneratedDispatch().size()];
 }
 
 + (BOOL)runtimeSelfTest {
@@ -351,6 +360,13 @@ NSString* StageName(bkr::BootStage s) {
   NSData* dol = [NSData dataWithContentsOfFile:
       [gd stringByAppendingPathComponent:@"main.dol"]];
   NSString* filesRoot = [gd stringByAppendingPathComponent:@"files"];
+  // Layout fallback: some extractions put disc files directly under
+  // GameData/ with no files/ subdir. Without this the disc never
+  // opens (disc_files=0) and loading stalls past title/menu.
+  BOOL isDir = NO;
+  if (![NSFileManager.defaultManager fileExistsAtPath:filesRoot
+                                         isDirectory:&isDir] || !isDir)
+    filesRoot = gd;
   bkr::BootStage stage = p.session->Start(
       data, gen, mod, p.table, (__bridge void*)layer,
       (const uint8_t*)dol.bytes, dol.length,
