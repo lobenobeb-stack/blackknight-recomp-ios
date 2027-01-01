@@ -63,3 +63,16 @@ the private Mac build (`tools/private_build_mac.sh`) linking Gabe's
 28,819 generated functions + adapter on a Mac he controls, then
 injection + SideStore + title/menu/first-level proof on iPhone.
 Generated code must never go to GitHub/Codemagic/cloud Macs.
+
+## Milestone 45 boot audit
+Entry dispatch, DOL load, boot info, IOS HLE, DI/FS, GX FIFO/Metal
+present, AX audio, WPAD/KPAD and fiber/scheduler paths were
+re-audited against the sources above. Real blockers fixed with
+tests (tests/test_milestone45.cpp): MEM2 DOL sections/BSS poisoning
+MEM1 arena placement, ASCII DI ioctl disc-id, no present until
+RunFrame (guest blocked in generated code), stale pad snapshot
+while guest blocks, FIFO not flushed on CP/PE/PI status poll
+(draw-done deadlock), PE status latch never cleared on PI ack.
+AX/DSP mailbox exactness, KPAD filtering and interpreter/RSO
+fallback remain counted gates, not faked. Honest gate unchanged:
+private Mac build linking the 28,819 generated functions.

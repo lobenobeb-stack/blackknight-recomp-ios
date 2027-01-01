@@ -1,4 +1,4 @@
-# Status — 2027-01-01 (milestone 43: clean type + boot handoff)
+# Status — 2027-01-01 (milestone 44: compact medieval controls)
 
 Honest status: **NOT playable yet, no first-level proof. Gabe
 reports launcher + title/menu booting, first level no; Codemagic
@@ -8,6 +8,19 @@ functions + adapter, then inject + SideStore, remains the boot
 gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 
 ## Done
+- Milestone 44 (compact medieval touch controls; Gabe: not big,
+  medieval lots of things, spear and sword): stick 130->96pt,
+  knob 56->42, face buttons 58->44, diamond 170->128, d-pad and
+  shoulders tightened, controls pulled toward the corners so the
+  game stays visible; Button size slider still scales from there.
+  Hand-drawn MedievalIcon set (Canvas, no bundled art): sword on
+  A/SWING, shield on B/GUARD/stick knob, spear+pennant on X,
+  crown on Y/+START, banner on -, spearhead d-pad tips, crossed
+  swords + riveted rim on the stick, rim rivets on face buttons.
+  Same WPAD feed/haptics/left-handed/opacity. Preview:
+  blackknight-touch-controls-m44-preview.png (controls mock over
+  Gabe's artwork, not a gameplay capture). static_check ok (m44)
+  guards compact sizes + icon kinds. Boot gate unchanged.
 - Milestone 43 (font change + boot sources; Gabe: keep launcher,
   font looks AI, research/steal sources make boot good): launcher
   layout/settings unchanged, typography is now clean native SF Pro
@@ -724,3 +737,59 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
   checkpoints/docs uploaded) and would still need a Mac compile --
   it does not remove the Mac gate. No fake boot.
 - Tests: ctest 38/38, static_check ok, test_tools ok.
+
+## Milestone 45 (clean controls, launcher polish, boot audit)
+- Gabe: m44 controls/launcher "looks like ai and not good"; launcher
+  direction okay, make it look good; boot really important.
+- Controls redesigned clean/restrained: small translucent dark-glass
+  stick (88pt) / face buttons (40pt plain letters) / chevron d-pad /
+  capsule shoulders, hairline rims, crimson pressed state. Sword
+  glyph only on SWING, shield only on GUARD. Rivets, crossed swords,
+  crown/banner/spear icons and gold gradients deleted. Same WPAD
+  feed, multitouch, haptics, left-handed, opacity/size sliders.
+- Launcher kept (rail/scrim/Play/cards) and polished: muted gold,
+  softer rail pill/chips, calm crimson gradient Play, spacing.
+- Boot audit fixes (patterns vs BlackKnightRecomp/Dolphin/WiiBrew,
+  GPL credit in NOTICE + docs/BOOT_SOURCES.md; no emulator, no ISO
+  importer, no JIT, no fake gameplay):
+  1. DOL section/BSS in MEM2 set max_end past MEM1, clamping the
+     guest arena to zero size. Arena/FST now use MEM1 max end only.
+  2. DI ioctl disc-id wrote ASCII "RENE8P01"; now binary RENE8P\0\0
+     (the m43 boot-info fix had missed this path).
+  3. EFB->XFB copy now presents immediately; a guest blocked inside
+     the recompiled entry call never reaches RunFrame VI present,
+     so a booted game could stay on a blank screen.
+  4. WPAD/KPAD pad provider polls live input (8ms cache) instead of
+     the RunFrame snapshot; A/+START are seen while guest blocks.
+  5. CP/PE/PI status reads flush the write-gather FIFO first; a
+     guest polling for draw-done/token deadlocked on <32KiB of
+     buffered FIFO bytes while RunFrame was not running.
+  6. PI ack of PE token/finish clears the PE status latch; it
+     previously re-pended the PE interrupt after every handler.
+- Honest gate unchanged: public Codemagic IPA is placeholder
+  (0 generated functions linked), injection alone cannot boot.
+  Actual boot = private Mac build (tools/private_build_mac.sh)
+  linking Gabe's 28,819 generated functions + adapter on a Mac he
+  controls, then inject + SideStore title/menu/first-level proof.
+  Not playable, no boot proof claimed.
+- Icon/blocked-screen fix (Gabe iPhone photo 2027-01-01 02:26 EST:
+  red solid screen, "Can't boot yet", icon unchanged): injector now
+  falls back to Artwork/background.jpg|png as the icon source when
+  icon.png|jpg is missing (Pillow centre-crop to PNG AppIcon, writes
+  Artwork/icon.jpg into the bundle, prints "icon=yours (from
+  background)", verifier artwork_icon true). Blocked screen now
+  shows Gabe's supplied background artwork behind a dark scrim with
+  the clean panel, not solid red. Panel wording stays one plain
+  line: "This build has no game code linked yet."
+- Boot routes assessed (docs/BOOT_ROUTES.md): (a) PPC interpreter
+  fallback -- low feasibility, WiiNative interpreter sources not in
+  repo, not implemented, no skipping uncovered PCs; (b) cross-
+  compile generated code on Gabe's PC to an ARM64 iOS dylib --
+  plumbing implemented (tools/build_generated_dylib.py clang +
+  ld64.lld dynamic_lookup, injector Frameworks/ embedding, bridge
+  dlopen, -export_dynamic + ovr anchor), dry-run/tool tested, NOT
+  yet proven on his PC (libc++ headers, dyld platform version,
+  SideStore dylib re-sign, C++ ABI are the named risks); (c)
+  private Mac build -- proven path, unchanged. No upload of
+  generated/private code in any route. Still not playable, no
+  boot proof until iPhone title/menu/first level.

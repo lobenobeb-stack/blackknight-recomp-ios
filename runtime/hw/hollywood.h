@@ -114,6 +114,13 @@ struct Hollywood {
     (void)width;
     stats.reads++;
     uint32_t block = ea & 0xFF000u, off = ea & 0xFFCu;
+    // m45 sync point: a guest polling CP/PE/PI status is waiting
+    // for FIFO work (draw-done/token) that may still sit in the
+    // write-gather buffer (<32KiB flush threshold, RunFrame not
+    // running while guest code blocks). Drain it before answering
+    // or the wait deadlocks. Real CP processes continuously.
+    if (block == 0x000000 || block == 0x001000 || block == 0x003000)
+      FlushFifo();
     if (IsIpc(ea)) { v = IpcRead(off); return true; }
     if (block == 0x000000) {  // CP
       if (off == 0x00) { v = 0; return true; }  // status: drained
@@ -171,6 +178,12 @@ struct Hollywood {
     if (block == 0x003000 && off == 0x00) {
       // PI cause ack: clear acked device lines (level model: a line
       // whose device still asserts re-pends via RefreshLevels).
+      // m45: acking PE token/finish also clears the PE status
+      // latch; before this it stayed asserted forever, so the PE
+      // interrupt re-pended after every handler return (IRQ storm
+      // / draw-done wait never completing cleanly).
+      if (merged & kPiPeToken) pe_token_status_ = false;
+      if (merged & kPiPeFinish) pe_finish_status_ = false;
       pi_.Ack(merged);
       RefreshLevels();
     } else if (block == 0x003000 && off == 0x04) {

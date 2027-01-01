@@ -25,6 +25,7 @@
 #include "ios/save_container.h"
 #include "platform/ios/ios_platform.h"
 #include <memory>
+#include <dlfcn.h>
 
 // Launcher identity marker, referenced by statusSummary below so it
 // always lands in the executable's __cstring section. CI verify greps
@@ -369,7 +370,27 @@ NSString* StageName(bkr::BootStage s) {
       data.total_bytes += [attrs[NSFileSize] unsignedLongLongValue];
     }
   }
-  const bkr::GeneratedModule& mod = bkr::GeneratedModuleInfo();
+  // m45 boot route without uploading generated code: if the
+  // statically linked module is the placeholder, look for a
+  // private generated dylib injected locally on Gabe's PC
+  // (cross-compiled ARM64 Mach-O, tools/build_generated_dylib.py)
+  // in Frameworks/ and dlopen it. Its ovr_*/hook references
+  // resolve from this executable (-export_dynamic). Absent or
+  // unloadable dylib = placeholder stage, honestly reported.
+  const bkr::GeneratedModule* modPtr = &bkr::GeneratedModuleInfo();
+  static const bkr::GeneratedModule* dylibMod = nullptr;
+  if (modPtr->placeholder && !dylibMod) {
+    NSString* dylibPath = [bundle stringByAppendingPathComponent:
+        @"Frameworks/BlackKnightGenerated.dylib"];
+    void* handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_LOCAL);
+    if (handle) {
+      using ModuleFn = const bkr::GeneratedModule* (*)();
+      auto fn = (ModuleFn)dlsym(handle, "bkr_generated_module_info");
+      if (fn) dylibMod = fn();
+    }
+  }
+  if (dylibMod && !dylibMod->placeholder) modPtr = dylibMod;
+  const bkr::GeneratedModule& mod = *modPtr;
   p.table = bkr::DispatchTable();
   bkr::BuildDispatch(mod, p.table);
   p.video.reset(bkr::CreateMetalRenderer());

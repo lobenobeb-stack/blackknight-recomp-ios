@@ -64,6 +64,11 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: BlackKnightRecompIOS/Info.plist
         GENERATE_INFOPLIST_FILE: "NO"
+        # m45: export runtime/ovr symbols so a locally cross-compiled
+        # private generated dylib (injected on Gabe's PC, never in
+        # CI) can resolve them via dynamic lookup at dlopen time.
+        OTHER_LDFLAGS:
+          - "-Wl,-export_dynamic"
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework

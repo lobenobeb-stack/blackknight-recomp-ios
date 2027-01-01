@@ -413,7 +413,7 @@ for needle in ("MedievalFont.display", "MedievalFont.title",
                "MedievalFont.counter"):
     chk(needle in launcher, f"launcher typography missing {needle}")
 for needle in ("MedievalFont.touchFace", "MedievalFont.touchShoulder",
-               "crimsonGlass", "shield.fill", "scaleEffect(isPressed"):
+               "MedievalIcon", "scaleEffect(isPressed"):
     chk(needle in touch, f"premium medieval controls missing {needle}")
 # Boot audit: private spec lists generated .cpp explicitly (no
 # functions.json resources), generated header path after shim,
@@ -427,6 +427,34 @@ for needle in ("adapter entry PC does not match",
 chk("p.session->Shutdown()" in bridge_mm.split("attachLayer")[1]
     .split("Private manifest")[0],
     "attachLayer must tear down blocked session before rebuild")
+sess = (root / "runtime/kernel/runtime_session.h").read_text()
+# m45 clean controls (Gabe: m44 looked AI/not good): small
+# translucent glass, plain letters/chevrons, sword+shield glyphs
+# only on SWING/GUARD. The busy m44 decoration must not come back.
+for needle in ("enum Kind { case sword, shield }",
+               "frame(width: 88, height: 88)",
+               "frame(width: 40, height: 40)",
+               "chevron.up", "Capsule()"):
+    chk(needle in touch, f"m45 clean controls missing {needle}")
+for banned in ("rivet", "Rivet", "crown", "banner", "spear",
+               "crossed", "Crossed", "crimsonGlass",
+               "frame(width: 96, height: 96)",
+               "frame(width: 130, height: 130)",
+               "frame(width: 58, height: 58)"):
+    chk(banned not in touch, f"m44 busy control decoration back: {banned}")
+# m45 boot audit fixes must stay: MEM1-only arena placement,
+# binary DI disc-id, present-on-EFB-copy, live pad poll, FIFO
+# flush on CP/PE/PI status read, PE latch clear on PI ack.
+chk("mem1_max_end" in (root / "runtime/kernel/dol_loader.h").read_text(),
+    "m45 MEM1 arena placement missing")
+chk("RENE8P01" not in (root / "runtime/ios/ios_hle.h").read_text(),
+    "m45 ASCII DI disc-id back")
+for needle in ("presented_since_frame_", "LivePad"):
+    chk(needle in sess, f"m45 boot fix missing {needle}")
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("FlushFifo();", "pe_token_status_ = false",
+               "pe_finish_status_ = false"):
+    chk(needle in hw, f"m45 Hollywood boot fix missing {needle}")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art
@@ -453,4 +481,24 @@ for needle in ("0x5D1C9EA3", "0x0D15EA5E", "0x0035161F",
 chk("RENE8P01" not in sess, "ASCII disc id back in boot handoff")
 chk((root / "docs/BOOT_SOURCES.md").exists(),
     "docs/BOOT_SOURCES.md missing")
-print("static_check ok (m43)")
+
+# m45 icon fallback + blocked-screen artwork + generated-dylib route.
+inj = (root / "tools/inject_private.py").read_text()
+for needle in ("icon_from_background", "BlackKnightGenerated.dylib",
+               "Frameworks/BlackKnightGenerated.dylib"):
+    chk(needle in inj, f"m45 injector missing {needle}")
+chk("backgroundImage: backgroundImage" in launcher
+    and "bootBlocked, let bg = backgroundImage" in launcher,
+    "m45 blocked screen must show supplied artwork")
+chk("dlopen" in bridge_mm and "bkr_generated_module_info" in bridge_mm,
+    "m45 bridge generated-dylib dlopen missing")
+chk("-export_dynamic" in (root / "ios/project.yml").read_text(),
+    "m45 export_dynamic missing from project.yml")
+chk("bkr_ovr_anchor" in
+    (root / "runtime/cpu/upstream_hooks.cpp").read_text(),
+    "m45 ovr anchor missing")
+chk((root / "tools/build_generated_dylib.py").exists(),
+    "m45 build_generated_dylib.py missing")
+chk((root / "docs/BOOT_ROUTES.md").exists(),
+    "m45 docs/BOOT_ROUTES.md missing")
+print("static_check ok (m45)")

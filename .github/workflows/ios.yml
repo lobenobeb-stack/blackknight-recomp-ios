@@ -12,7 +12,9 @@ jobs:
       - name: Static compile-risk checks
         run: python3 tools/static_check.py
       - name: Tool tests (injection/verify, synthetic only)
-        run: python3 tools/test_tools.py
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tools/test_tools.py
       - name: Host logic tests (fiber/memory/MSL/TEV/touch/audio)
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

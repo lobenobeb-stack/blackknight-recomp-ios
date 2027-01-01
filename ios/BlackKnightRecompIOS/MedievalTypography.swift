@@ -41,7 +41,7 @@ enum MedievalFont {
     static let captionStrong = Font.system(.footnote, design: .rounded)
         .weight(.semibold)
     // Touch overlay face/shoulder labels.
-    static let touchFace = Font.system(.title3, design: .rounded)
+    static let touchFace = Font.system(.subheadline, design: .rounded)
         .weight(.bold)
     static let touchShoulder = Font.system(.footnote, design: .rounded)
         .weight(.semibold)

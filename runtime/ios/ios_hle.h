@@ -261,7 +261,10 @@ class IosHle {
       case 0xA8:  // disc id via ioctl form
       case 0x12: {
         if (!out || out_len < 8) return kFsInvalid;
-        mem->write_bytes(out, "RENE8P01", 8);
+        // Disc number/revision are binary 0/0, not ASCII "01"
+        // (same m43 fix as boot info; this ioctl path was missed).
+        static const uint8_t kDiscId[8] = {'R','E','N','E','8','P',0,0};
+        mem->write_bytes(out, kDiscId, 8);
         return kFsOk;
       }
       default:

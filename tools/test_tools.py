@@ -14,14 +14,21 @@ def make_png(w, h, rgb):
 
 MEDIEVAL_PNG = make_png(180, 180, (115, 8, 20))   # crimson, not white
 WHITE_PNG = make_png(180, 180, (255, 255, 255))
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+# Real 180x180 crimson JPEG (m45 icon-from-background fallback
+# decodes it with Pillow; a fake header no longer suffices).
+import base64 as _b64
+JPEG = _b64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAC0ALQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooorzD9VCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA/9k=")
 ARM64_EXE = b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"x" * 64
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
     ipa = td / "in.ipa"
     with zipfile.ZipFile(ipa, "w") as z:
         z.writestr("Payload/Test.app/Test", b"fake-exec")
-        z.writestr("Payload/Test.app/Info.plist", b"plist")
+        import plistlib as _pl0
+        z.writestr("Payload/Test.app/Info.plist", _pl0.dumps(
+            {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+             "CFBundleExecutable": "Test"}))
     priv = td / "priv"; (priv / "GameData").mkdir(parents=True)
     (priv / "Artwork").mkdir()
     dol = b"SYNTHETIC-DOL"; (priv / "GameData/main.dol").write_bytes(dol)
@@ -447,3 +454,75 @@ with tempfile.TemporaryDirectory() as td:
         assert any("white" in e or "icon" in e.lower()
                    for e in json.loads(r.stdout)["errors"]), name
 print("test_tools icon/canonical ok")
+
+# --- m45: icon falls back to background; generated dylib route ---
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    import plistlib as _pl
+    clean = td / "clean.ipa"
+    with zipfile.ZipFile(clean, "w") as z:
+        z.writestr("Payload/Test.app/Test", ARM64_EXE)
+        z.writestr("Payload/Test.app/Info.plist", _pl.dumps(
+            {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+             "CFBundleExecutable": "Test"}))
+        z.writestr("Payload/Test.app/AppIcon60x60@2x.png", MEDIEVAL_PNG)
+    def make_priv(name, with_dylib=False):
+        priv = td / name; (priv / "GameData").mkdir(parents=True)
+        (priv / "Artwork").mkdir()
+        dol = b"SYNTHETIC-DOL"
+        (priv / "GameData/main.dol").write_bytes(dol)
+        # Background only, NO icon.jpg (Gabe's actual layout).
+        (priv / "Artwork/background.jpg").write_bytes(JPEG)
+        if with_dylib:
+            (priv / "Generated").mkdir()
+            (priv / "Generated/BlackKnightGenerated.dylib").write_bytes(
+                ARM64_EXE)  # Mach-O arm64 header shape
+        man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
+               "function_count": 28819, "placeholder": False,
+               "dol_sha256": hashlib.sha256(dol).hexdigest(),
+               "generated_sha256": "b" * 64}
+        (priv / "manifest.json").write_text(json.dumps(man))
+        return priv
+    def run(tool, *args):
+        return subprocess.run([sys.executable, str(root / tool), *args],
+                              capture_output=True, text=True)
+    # Background becomes the icon automatically.
+    priv = make_priv("priv-bg-icon", with_dylib=True)
+    out = td / "out-bg.ipa"
+    r = run("inject_private.py", "--ipa", str(clean),
+            "--private-dir", str(priv), "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    assert "icon=yours (from background)" in r.stdout, r.stdout
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+    assert "Payload/Test.app/Artwork/icon.jpg" in names
+    assert "Payload/Test.app/AppIcon60x60@2x.png" in names
+    assert ("Payload/Test.app/Frameworks/"
+            "BlackKnightGenerated.dylib") in names
+    r = run("verify_injection.py", "--ipa", str(out), "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    diag = json.loads(r.stdout)
+    assert diag["artwork_icon"] is True
+    assert diag["generated_dylib"] is True
+    # Dry-run cross-compile script: commands, no execution.
+    gen = td / "generated"; gen.mkdir()
+    (gen / "ppc_recomp.0.cpp").write_text("// synthetic\n")
+    (gen / "ppc_regions.cpp").write_text("// synthetic\n")
+    adapter = td / "generated_adapter.cpp"
+    adapter.write_text("// synthetic\n")
+    r = run("build_generated_dylib.py", "--generated-dir", str(gen),
+            "--adapter", str(adapter),
+            "--out", str(td / "BlackKnightGenerated.dylib"),
+            "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "arm64-apple-ios15.0" in r.stdout
+    assert "dynamic_lookup" in r.stdout
+    assert "bkr_generated_module_info" in r.stdout
+    # Missing regions refuses honestly.
+    (gen / "ppc_regions.cpp").unlink()
+    r = run("build_generated_dylib.py", "--generated-dir", str(gen),
+            "--adapter", str(adapter),
+            "--out", str(td / "BlackKnightGenerated.dylib"),
+            "--dry-run")
+    assert r.returncode != 0 and "ppc_regions" in r.stderr
+print("test_tools m45 icon/dylib ok")

@@ -130,7 +130,7 @@ class RuntimeSession {
       stats_.dol_data_sections = ds.data_sections;
       stats_.dol_bytes_loaded = ds.bytes_loaded;
       stats_.dol_bss_bytes = ds.bss_bytes;
-      dol_max_end_ = ds.max_end;
+      dol_max_end_ = ds.mem1_max_end;  // MEM1 only (m45, see dol_loader)
     }
     SetGuestBase(memory_->arena_data());
     // m35: FIFO guest-memory callbacks were never set, so indexed
@@ -196,7 +196,11 @@ class RuntimeSession {
     };
     hollywood_.RegisterInto(mmio_);
     SetMmioBus(&mmio_);
-    SetPadProvider([this]() { return current_pad_; });
+    // m45: poll live input (per-retrace cache), not RunFrame snapshot.
+    // While the guest is blocked inside generated code RunFrame
+    // does not run, so WPADRead/KPADReadCore saw stale buttons
+    // and A/+START could never advance title/menu.
+    SetPadProvider([this]() { return LivePad(); });
     SetRetraceCount(0);
     // Guest self-clocking retrace while blocked in a generated call.
     SetGuestClock(true, [this]() { hollywood_.BumpRetrace(); });
@@ -264,6 +268,15 @@ class RuntimeSession {
         stats_.efb_copies++;
         stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
         gx_fifo_ack_xfb_presentation(&fifo_state_);
+        // m45: present the fresh XFB now. The recompiled entry
+        // call may not return to RunFrame for a long time (guest
+        // main loop / thread waits run inside generated code), so
+        // VI present only in RunFrame could leave a booted game
+        // on a blank screen. VI scans XFB continuously on
+        // hardware; presenting at copy time is the same picture.
+        platform_.video->PresentXFB();
+        stats_.presents++;
+        presented_since_frame_ = true;
       } else {
         stats_.efb_copy_rejected++;
       }
@@ -279,7 +292,7 @@ class RuntimeSession {
     if (!started_) return false;
     platform_.video->BeginFrame();
     uint64_t t0 = platform_.now_nanos();
-    PadState pad = platform_.input->Poll(); stats_.input_polls++;
+    PadState pad = LivePad(true); stats_.input_polls++;
     uint16_t edge = pad.buttons & ~prev_buttons_;
     if (edge & kBtnA) stats_.a_presses++;
     if (edge & kBtnPlus) stats_.plus_presses++;
@@ -325,7 +338,8 @@ class RuntimeSession {
     stats_.frames++;
     hollywood_.BumpRetrace();
     SetRetraceCount((uint32_t)stats_.frames);
-    if (vi_.Advance()) {
+    bool vi_due = vi_.Advance();
+    if (vi_due && !presented_since_frame_) {
       platform_.video->PresentXFB(); stats_.presents++;
       if (last_present_t0_ && t0 > last_present_t0_) {
         double pfps = 1e9 / (double)(t0 - last_present_t0_);
@@ -344,6 +358,7 @@ class RuntimeSession {
                                              : stats_.fps_ema * 0.9 + fps * 0.1;
     }
     last_frame_t0_ = t0;
+    presented_since_frame_ = false;
     return covered;
   }
   void Shutdown() {
@@ -420,6 +435,18 @@ class RuntimeSession {
     return hollywood_.stats;
   }
  private:
+  // Live pad cached per VI retrace: WPAD+KPAD reads in the same
+  // field see one consistent sample (swing edge not consumed
+  // twice, hardware samples per field), but a guest blocked in
+  // generated code still sees new touch/controller state on the
+  // next field -- the guest clock bumps retrace while blocked.
+  PadState LivePad(bool force = false) {
+    int64_t field = (int64_t)RetraceCount();
+    if (!force && field == last_pad_field_) return current_pad_;
+    last_pad_field_ = field;
+    current_pad_ = platform_.input->Poll();
+    return current_pad_;
+  }
   static int GuestReadThunk(void* user, uint32_t addr, uint8_t* out,
                             size_t n) {
     auto* self = (RuntimeSession*)user;
@@ -680,6 +707,8 @@ class RuntimeSession {
   MmioBus mmio_; Hollywood hollywood_;
   wn_disc_fs disc_{}; bool disc_open_ = false;
   PadState current_pad_{}; uint16_t prev_buttons_ = 0;
+  bool presented_since_frame_ = false;
+  int64_t last_pad_field_ = -1;
   AiPipeline ai_pipe_; uint64_t di_err_seen_ = 0;
   uint64_t last_frame_t0_ = 0, last_present_t0_ = 0;
   std::unordered_set<uint64_t> uploaded_textures_;

@@ -3,7 +3,9 @@ import UIKit
 import GameController
 
 // Black Knight launcher (m42 redesign; m43 clean SF Pro Rounded
-// type -- Gabe: keep the launcher, font looked AI).
+// type; m45 polish -- Gabe: launcher is okay, make it look good.
+// Same layout, quieter: muted gold, softer rail/cards/chips, one
+// calm crimson Play button. No decoration for its own sake).
 // Premium native-port layout, not a poster: a slim navigation rail,
 // the supplied artwork darkened behind a left-to-right scrim so text
 // sits on calm ground, one Play button, and grouped settings rows
@@ -59,8 +61,8 @@ struct LauncherView: View {
     // the one primary action, gold only for the active state.
     private let ink = Color(red: 0.05, green: 0.02, blue: 0.04)
     private let crimson = Color(red: 0.62, green: 0.08, blue: 0.14)
-    private let gold = Color(red: 0.85, green: 0.65, blue: 0.15)
-    private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
+    private let gold = Color(red: 0.78, green: 0.60, blue: 0.24)
+    private let paleGold = Color(red: 0.92, green: 0.80, blue: 0.55)
     private let hairline = Color.white.opacity(0.09)
     private let cardFill = Color.white.opacity(0.055)
 
@@ -96,7 +98,8 @@ struct LauncherView: View {
                     GameView(opacity: touchOpacity,
                              leftHanded: leftHanded,
                              showFps: showFps, haptics: haptics,
-                             touchSize: touchSize) {
+                             touchSize: touchSize,
+                             backgroundImage: backgroundImage) {
                         BKRBridge.stopPlay()
                         playing = false
                     }
@@ -164,7 +167,7 @@ struct LauncherView: View {
                     .foregroundColor(tab == t ? .white
                                      : .white.opacity(0.55))
                     .frame(width: 72, height: 58)
-                    .background(tab == t ? Color.white.opacity(0.10)
+                    .background(tab == t ? Color.white.opacity(0.08)
                                 : Color.clear)
                     .cornerRadius(14)
                     .overlay(alignment: .leading) {
@@ -224,10 +227,12 @@ struct LauncherView: View {
                 Text("Play").font(MedievalFont.button)
             }
             .foregroundColor(.white)
-            .frame(width: 196, height: 56)
-            .background(crimson)
-            .cornerRadius(16)
-            .shadow(color: crimson.opacity(0.45), radius: 14, y: 6)
+            .frame(width: 188, height: 54)
+            .background(LinearGradient(
+                colors: [crimson, crimson.opacity(0.82)],
+                startPoint: .top, endPoint: .bottom))
+            .cornerRadius(15)
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Play Sonic and the Black Knight, "
@@ -257,12 +262,12 @@ struct LauncherView: View {
                     .foregroundColor(.white.opacity(0.78))
                     .padding(.top, 14)
                     .frame(maxWidth: 360, alignment: .leading)
-                playDisc.padding(.top, 30)
+                playDisc.padding(.top, 34)
                 HStack(spacing: 8) {
                     chip(presetSummary)
                     chip("Touch + controller")
                 }
-                .padding(.top, 22)
+                .padding(.top, 20)
             }
             Spacer()
         }
@@ -274,7 +279,7 @@ struct LauncherView: View {
             .font(MedievalFont.captionStrong)
             .foregroundColor(.white.opacity(0.85))
             .padding(.vertical, 7).padding(.horizontal, 12)
-            .background(Color.white.opacity(0.08))
+            .background(Color.white.opacity(0.06))
             .cornerRadius(999)
             .overlay(RoundedRectangle(cornerRadius: 999)
                 .stroke(hairline, lineWidth: 1))
@@ -590,6 +595,9 @@ struct GameView: View {
     var showFps: Bool = false
     var haptics: Bool = true
     var touchSize: Double = 1.0
+    // Supplied artwork for the boot-blocked screen (m45: Gabe's
+    // iPhone photo showed a solid red screen, no artwork).
+    var backgroundImage: UIImage? = nil
     var onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
@@ -656,6 +664,17 @@ struct GameView: View {
     var body: some View {
         ZStack {
             GameMetalView().ignoresSafeArea()
+            if bootBlocked, let bg = backgroundImage {
+                // Gabe's supplied artwork behind a dark scrim, same
+                // calm ground as the launcher -- not solid red.
+                Image(uiImage: bg).resizable().scaledToFill()
+                    .ignoresSafeArea()
+                LinearGradient(
+                    colors: [ink.opacity(0.82), ink.opacity(0.55),
+                             ink.opacity(0.78)],
+                    startPoint: .leading, endPoint: .trailing)
+                    .ignoresSafeArea()
+            }
             if !bootBlocked {
                 TouchControlsView(opacity: opacity,
                                   leftHanded: leftHanded,

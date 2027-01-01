@@ -857,3 +857,47 @@ OVR(KPADReadCore, 0x80574558) {
   ctx.r[3] = 1;
 }
 #undef OVR
+
+// m45 generated-dylib route: generated code (cross-compiled locally
+// on Gabe's PC into BlackKnightGenerated.dylib, injected privately,
+// never uploaded) resolves ovr_*/hook symbols from the main
+// executable via dynamic lookup. Anchor every override so the
+// linker cannot dead-strip them from the public IPA, and export
+// them with -export_dynamic (ios/project.yml).
+extern "C" void* const bkr_ovr_anchor[] = {
+    (void*)&ovr_OSSaveContext,
+    (void*)&ovr_OSLoadContext,
+    (void*)&ovr_OSInitContext,
+    (void*)&ovr_OSEnableInterrupts,
+    (void*)&ovr_OSReport,
+    (void*)&ovr_OSPanic,
+    (void*)&ovr_OSFatal,
+    (void*)&ovr_VIGetRetraceCount,
+    (void*)&ovr_WPADInit,
+    (void*)&ovr_WPADGetStatus,
+    (void*)&ovr_WPADGetRadioSensitivity,
+    (void*)&ovr_WPADGetAccGravityUnit,
+    (void*)&ovr_WPADDisconnect,
+    (void*)&ovr_WPADProbe,
+    (void*)&ovr_WPADSetSamplingCallback,
+    (void*)&ovr_WPADSetConnectCallback,
+    (void*)&ovr_WPADSetExtensionCallback,
+    (void*)&ovr_WPADGetDataFormat,
+    (void*)&ovr_WPADSetDataFormat,
+    (void*)&ovr_WPADGetInfoAsync,
+    (void*)&ovr_WPADControlMotor,
+    (void*)&ovr_WPADEnableMotor,
+    (void*)&ovr_WPADIsMotorEnabled,
+    (void*)&ovr_WPADRead,
+    (void*)&ovr_WPADIsSpeakerEnabled,
+    (void*)&ovr_WPADControlSpeaker,
+    (void*)&ovr_WPADGetSpeakerVolume,
+    (void*)&ovr_WPADCanSendStreamData,
+    (void*)&ovr_WPADSendStreamData,
+    (void*)&ovr_WPADIsDpdEnabled,
+    (void*)&ovr_WPADControlDpd,
+    (void*)&ovr_WPADControlExtension,
+    (void*)&ovr_KPADReadCore,
+};
+extern "C" const size_t bkr_ovr_anchor_count =
+    sizeof(bkr_ovr_anchor) / sizeof(bkr_ovr_anchor[0]);

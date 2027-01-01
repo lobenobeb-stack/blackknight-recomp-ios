@@ -12,7 +12,11 @@ Icon.PNG -> icon.png, Icon.JPG -> icon.jpg) so the launcher always
 finds Gabe's medieval background/icon override; without them the
 bundled medieval crimson/gold background gradient + icon stay.
 The same supplied picture can be both background.jpg and icon.jpg:
-a JPEG icon is centre-cropped square and converted to PNG here
+if icon.png|jpg is missing but background.jpg|png is present, the
+background automatically becomes the icon source too (m45: Gabe's
+background existed, icon.jpg did not, so the default icon shipped
+and artwork_icon was false). A JPEG icon is centre-cropped square
+and converted to PNG here
 (needs Pillow: pip install pillow) because iOS loose AppIcon
 files must be PNG. Artwork is private/local, never committed. Output is written to
 a temp file and renamed only after self-verification, so a failed
@@ -129,7 +133,7 @@ def main():
         return fail("dol_sha256 mismatch: manifest does not match main.dol")
     files = []  # (source path, bundle-relative name)
     priv_resolved = priv.resolve()
-    for sub in ("GameData", "Artwork"):
+    for sub in ("GameData", "Artwork", "Generated"):
         root = priv / sub
         if root.is_dir():
             for p in sorted(root.rglob("*")):
@@ -155,7 +159,23 @@ def main():
                     rel = "Artwork/icon.png"
                 elif low in ("artwork/icon.jpg", "artwork/icon.jpeg"):
                     rel = "Artwork/icon.jpg"
+                # m45: locally cross-compiled private generated
+                # dylib -> Frameworks/ (dlopen route, no upload).
+                if low == "generated/blackknightgenerated.dylib":
+                    rel = "Frameworks/BlackKnightGenerated.dylib"
+                elif rel.startswith("Generated/"):
+                    return fail(f"unexpected Generated file: {rel} "
+                                "(only BlackKnightGenerated.dylib)")
                 files.append((p, rel))
+    for _p, rel in files:
+        if rel == "Frameworks/BlackKnightGenerated.dylib":
+            head = _p.read_bytes()[:8]
+            # Mach-O 64 magic + CPU_TYPE_ARM64 (0x0100000C, LE).
+            if head[:4] != b"\xcf\xfa\xed\xfe" or \
+                    head[4:8] != b"\x0c\x00\x00\x01":
+                return fail("BlackKnightGenerated.dylib is not an "
+                            "arm64 Mach-O (cross-compile it with "
+                            "tools/build_generated_dylib.py)")
     bundle_names = [rel for _p, rel in files]
     if len(bundle_names) != len(set(bundle_names)):
         return fail("duplicate bundle names after artwork canonicalisation")
@@ -190,6 +210,18 @@ def main():
                          if rel == "Artwork/icon.png"), None)
         icon_jpg = next((p for p, rel in files
                          if rel == "Artwork/icon.jpg"), None)
+        # m45 fallback: no icon file, but Gabe supplied background
+        # artwork -- use that picture as the icon source as well,
+        # and write Artwork/icon.jpg into the bundle so the
+        # launcher header + verifier see artwork_icon true.
+        icon_from_background = False
+        if icon_src is None and icon_jpg is None:
+            bg = next((p for p, rel in files
+                       if rel in ("Artwork/background.jpg",
+                                  "Artwork/background.png")), None)
+            if bg is not None:
+                icon_jpg = bg
+                icon_from_background = True
         icon_bytes = icon_src.read_bytes() if icon_src else None
         if icon_bytes is None and icon_jpg is not None:
             # Gabe's supplied artwork is a JPEG; iOS AppIcon files
@@ -200,7 +232,7 @@ def main():
                 img = Image.open(icon_jpg).convert("RGB")
                 side = min(img.size)
                 if side < 120:
-                    return fail(f"Artwork/icon.jpg too small {img.size}"
+                    return fail(f"icon source {icon_jpg.name} too small {img.size}"
                                 " (need >=120x120, 1024x1024 best)")
                 x = (img.width - side) // 2
                 y = (img.height - side) // 2
@@ -209,11 +241,11 @@ def main():
                 buf = io.BytesIO(); img.save(buf, "PNG")
                 icon_bytes = buf.getvalue()
             except ImportError:
-                return fail("Artwork/icon.jpg needs Pillow to become "
+                return fail("icon artwork needs Pillow to become "
                             "the PNG home-screen icon: pip install "
                             "pillow, then rerun (or supply icon.png)")
             except Exception as e:
-                return fail(f"Artwork/icon.jpg unreadable: {e}")
+                return fail(f"icon source {icon_jpg.name} unreadable: {e}")
         if icon_bytes is not None:
             info = png_info(icon_bytes)
             if info is None:
@@ -255,6 +287,14 @@ def main():
                 if icon_bytes is not None:
                     for n in icon_names:
                         zout.writestr(prefix + n, icon_bytes)
+                    if icon_from_background:
+                        # Same picture as Artwork/icon.jpg so the
+                        # launcher header icon is Gabe's art too.
+                        zout.writestr(prefix + "Artwork/icon.jpg",
+                                      icon_jpg.read_bytes()
+                                      if icon_jpg.suffix.lower()
+                                      in (".jpg", ".jpeg")
+                                      else icon_bytes)
                     if patched_plist is not None:
                         zout.writestr(prefix + "Info.plist", patched_plist)
                 for p, rel in files:
@@ -279,7 +319,7 @@ def main():
             tmp.unlink(missing_ok=True)
             raise
     print(f"OK private IPA written: {out} ({len(files)} private files, "
-          f"icon={'yours' if icon_bytes else 'default medieval'}, background={'yours' if any(r.startswith('Artwork/background.') for _p, r in files) else 'medieval gradient'}, "
+          f"icon={'yours (from background)' if icon_from_background else 'yours' if icon_bytes else 'default medieval'}, background={'yours' if any(r.startswith('Artwork/background.') for _p, r in files) else 'medieval gradient'}, "
           f"contents not printed)")
     return 0
 

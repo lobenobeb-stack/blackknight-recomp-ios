@@ -20,7 +20,13 @@ struct DolLoadStats {
   uint32_t text_sections = 0, data_sections = 0;
   uint64_t bytes_loaded = 0, bss_bytes = 0;
   uint32_t bss_addr = 0;
-  uint32_t max_end = 0;  // highest guest addr touched (FST placement)
+  uint32_t max_end = 0;  // highest guest addr touched (any segment)
+  // Highest MEM1 (0x80000000-0x81800000) end only. Arena/FST
+  // placement is MEM1 business: a section or BSS in MEM2
+  // (0x90000000+) previously set max_end past the arena top, so
+  // InstallBootInfo clamped arena_lo == arena_hi and the guest
+  // booted with a zero-size heap (m45 boot audit).
+  uint32_t mem1_max_end = 0;
 };
 enum class DolError {
   kOk, kTooSmall, kBadEntry, kSectionFileOverrun,
@@ -71,6 +77,10 @@ inline DolError LoadDol(GuestMemory& mem, const uint8_t* dol,
     stats.bss_bytes = bss_size;
     if (stats.bss_addr + bss_size > stats.max_end)
       stats.max_end = stats.bss_addr + bss_size;
+    if (stats.bss_addr >= 0x80000000u &&
+        stats.bss_addr + bss_size > stats.mem1_max_end &&
+        stats.bss_addr + bss_size <= 0x81800000u)
+      stats.mem1_max_end = stats.bss_addr + bss_size;
   }
   for (const Sec& s : secs) {
     if (!s.size) continue;
@@ -78,6 +88,9 @@ inline DolError LoadDol(GuestMemory& mem, const uint8_t* dol,
       return DolError::kSectionBadAddress;  // unreachable post-validate
     stats.bytes_loaded += s.size;
     if (s.addr + s.size > stats.max_end) stats.max_end = s.addr + s.size;
+    if (s.addr >= 0x80000000u && s.addr + s.size > stats.mem1_max_end &&
+        s.addr + s.size <= 0x81800000u)
+      stats.mem1_max_end = s.addr + s.size;
   }
   return DolError::kOk;
 }

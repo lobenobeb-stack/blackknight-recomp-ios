@@ -54,7 +54,9 @@ int main() {
   ScriptedInput input;
   PadState press; press.buttons = kBtnA | kBtnPlus;
   press.nunchuk_z = true; press.stick_x = 0.5f;
-  input.script = {press, press, PadState{}};
+  // m45 live pad poll: KPAD reads poll the source (held state),
+  // not the RunFrame snapshot, so script the held press through.
+  input.script = {press, press, press, press, PadState{}};
   PlatformServices plat; plat.video = &video; plat.audio = &audio;
   plat.input = &input; plat.now_nanos = &Now;
   plat.documents_path =

@@ -11,7 +11,9 @@ workflows:
       - name: Static compile-risk checks
         script: python3 tools/static_check.py
       - name: Tool tests (injection/verify, synthetic only)
-        script: python3 tools/test_tools.py
+        script: |
+          python3 -m pip install --quiet pillow
+          python3 tools/test_tools.py
       - name: Host logic tests
         script: |
           set -eu

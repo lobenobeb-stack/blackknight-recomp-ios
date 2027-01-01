@@ -153,6 +153,18 @@ def main():
                     diag["artwork_icon"] = (
                         prefix + "Artwork/icon.png" in names or
                         prefix + "Artwork/icon.jpg" in names)
+                    # m45 locally cross-compiled generated dylib.
+                    diag["generated_dylib"] = (
+                        prefix + "Frameworks/"
+                        "BlackKnightGenerated.dylib" in names)
+                    if diag["generated_dylib"]:
+                        head = z.read(
+                            prefix + "Frameworks/"
+                            "BlackKnightGenerated.dylib")[:8]
+                        if head[:4] != b"\xcf\xfa\xed\xfe" or \
+                                head[4:8] != b"\x0c\x00\x00\x01":
+                            err("BlackKnightGenerated.dylib is not "
+                                "arm64 Mach-O")
                     diag["icon_files"] = [
                         n[len(prefix):] for n in names
                         if n.startswith(prefix + "AppIcon")
@@ -164,7 +176,8 @@ def main():
                     diag["icon_blank_fraction"] = {}
                     for n in diag["icon_files"] + (
                             ["Artwork/icon.png"]
-                            if diag["artwork_icon"] else []):
+                            if prefix + "Artwork/icon.png" in names
+                            else []):
                         info = png_info(z.read(prefix + n))
                         if info is None:
                             err(f"{n} is not a PNG (white/broken icon)")

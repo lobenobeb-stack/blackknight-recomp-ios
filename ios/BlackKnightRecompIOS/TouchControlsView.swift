@@ -1,9 +1,13 @@
 import SwiftUI
 
-// Premium dark-glass touchscreen overlay: stick left, A/B/X/Y diamond
-// right, swing/guard shoulders, +START/-/d-pad. Presses feed
-// BKRBridge -> runtime/input/touch_pad.h -> WPAD HLE.
-// Multitouch: each button is its own gesture target, stick tracks drag.
+// Touchscreen overlay (m45 clean redesign; Gabe: m44 looked AI).
+// Restrained, like a real iOS port: small translucent dark-glass
+// controls with a hairline rim, plain SF labels, chevron d-pad.
+// Medieval accent is used sparingly -- a sword glyph on SWING and
+// a shield glyph on GUARD, nothing else. No busy decoration,
+// no gold gradients.
+// Presses feed BKRBridge -> runtime/input/touch_pad.h -> WPAD HLE.
+// Multitouch: each button is its own gesture target, stick drags.
 struct TouchControlsView: View {
     var opacity: Double
     var leftHanded: Bool
@@ -13,12 +17,14 @@ struct TouchControlsView: View {
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
 
-    // Premium medieval palette (m41): crimson glass, gold rims,
-    // pale-gold labels -- same language as the launcher panels.
-    private let gold = Color(red: 0.85, green: 0.65, blue: 0.15)
-    private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
-    private let crimsonGlass = Color(red: 0.35, green: 0.03,
-                                     blue: 0.07)
+    // Quiet palette: near-black glass, white label, muted gold only
+    // for the pressed state.
+    private let glass = Color.black.opacity(0.32)
+    private let rim = Color.white.opacity(0.28)
+    private let pressedFill = Color(red: 0.62, green: 0.08, blue: 0.14)
+        .opacity(0.85)
+    // Stick travel; feed() normalises by the same number.
+    private let travel: CGFloat = 26
 
     private func buzz() {
         guard haptics else { return }
@@ -35,28 +41,29 @@ struct TouchControlsView: View {
                            down: pressed.contains("DOWN"),
                            left: pressed.contains("LEFT"),
                            right: pressed.contains("RIGHT"),
-                           stickX: Double(stickOffset.width / 44),
-                           stickY: Double(-stickOffset.height / 44))
+                           stickX: Double(stickOffset.width / travel),
+                           stickY: Double(-stickOffset.height / travel))
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 stick.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? geo.size.width - 110 : 110,
-                              y: geo.size.height - 110)
+                    .position(x: leftHanded ? geo.size.width - 72 : 72,
+                              y: geo.size.height - 72)
                 buttons.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? 110 : geo.size.width - 110,
-                              y: geo.size.height - 110)
-                HStack(spacing: 16) {
+                    .position(x: leftHanded ? 72 : geo.size.width - 72,
+                              y: geo.size.height - 72)
+                HStack(spacing: 8) {
                     shoulder("MINUS")
                     shoulder("SWING")
                     shoulder("PLUS")
                     shoulder("GUARD")
                 }
-                .position(x: geo.size.width / 2, y: 44)
-                dpad.scaleEffect(sizeScale).position(x: leftHanded ? geo.size.width - 110 : 110,
-                              y: geo.size.height - 270)
+                .position(x: geo.size.width / 2, y: 30)
+                dpad.scaleEffect(sizeScale)
+                    .position(x: leftHanded ? geo.size.width - 72 : 72,
+                              y: geo.size.height - 172)
             }
             .opacity(opacity)
         }
@@ -69,33 +76,18 @@ struct TouchControlsView: View {
         }
     }
 
+    // MARK: - Stick: plain ring, plain knob
+
     private var stick: some View {
         ZStack {
             Circle()
-                .fill(crimsonGlass.opacity(0.45))
-                .overlay(Circle().stroke(
-                    LinearGradient(colors: [paleGold, gold],
-                                   startPoint: .topLeading,
-                                   endPoint: .bottomTrailing),
-                    lineWidth: 2.5))
-                .overlay(Circle().stroke(gold.opacity(0.35),
-                                         lineWidth: 1)
-                    .padding(10))
-                .frame(width: 130, height: 130)
-                .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+                .fill(glass)
+                .overlay(Circle().stroke(rim, lineWidth: 1))
+                .frame(width: 88, height: 88)
             Circle()
-                .fill(LinearGradient(colors: [paleGold, gold],
-                                     startPoint: .topLeading,
-                                     endPoint: .bottomTrailing))
-                .overlay(Circle().stroke(
-                    Color(red: 0.45, green: 0.32, blue: 0.05),
-                    lineWidth: 1.5))
-                .frame(width: 56, height: 56)
-                .shadow(color: .black.opacity(0.55), radius: 6, y: 3)
-                .offset(stickOffset)
-            Image(systemName: "shield.fill")
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .foregroundColor(crimsonGlass)
+                .fill(Color.white.opacity(0.22))
+                .overlay(Circle().stroke(rim, lineWidth: 1))
+                .frame(width: 38, height: 38)
                 .offset(stickOffset)
         }
         .gesture(
@@ -104,7 +96,7 @@ struct TouchControlsView: View {
                     let dx = value.translation.width
                     let dy = value.translation.height
                     let mag = max(sqrt(dx * dx + dy * dy), 1)
-                    let clamped = min(mag, 44)
+                    let clamped = min(mag, travel)
                     stickOffset = CGSize(width: dx / mag * clamped,
                                          height: dy / mag * clamped)
                     feed()
@@ -113,90 +105,148 @@ struct TouchControlsView: View {
         )
     }
 
-    // D-pad for menus/story choices (m34 first-level gate).
+    // MARK: - D-pad: quiet chevrons for menus/story choices
+
     private var dpad: some View {
         ZStack {
-            faceButton("UP", color: .white).offset(y: -40)
-            faceButton("LEFT", color: .white).offset(x: -40)
-            faceButton("RIGHT", color: .white).offset(x: 40)
-            faceButton("DOWN", color: .white).offset(y: 40)
+            dpadButton("UP", "chevron.up").offset(y: -26)
+            dpadButton("LEFT", "chevron.left").offset(x: -26)
+            dpadButton("RIGHT", "chevron.right").offset(x: 26)
+            dpadButton("DOWN", "chevron.down").offset(y: 26)
         }
-        .frame(width: 140, height: 140)
+        .frame(width: 92, height: 92)
         .scaleEffect(0.72)
     }
 
-    private var buttons: some View {
-        ZStack {
-            faceButton("Y", color: .yellow).offset(y: -52)
-            faceButton("X", color: .blue).offset(x: -52)
-            faceButton("B", color: .red).offset(x: 52)
-            faceButton("A", color: .green).offset(y: 52)
-        }
-        .frame(width: 170, height: 170)
+    private func dpadButton(_ label: String, _ symbol: String)
+        -> some View {
+        let isPressed = pressed.contains(label)
+        return Image(systemName: symbol)
+            .font(.system(size: 15, weight: .semibold, design: .rounded))
+            .foregroundColor(.white.opacity(isPressed ? 1 : 0.85))
+            .frame(width: 40, height: 40)
+            .background(Circle().fill(isPressed ? pressedFill : glass))
+            .overlay(Circle().stroke(rim, lineWidth: 1))
+            .scaleEffect(isPressed ? 0.94 : 1.0)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
+            .gesture(pressGesture(label))
     }
 
-    private func faceButton(_ label: String, color: Color) -> some View {
-        let isPressed = pressed.contains(label)
-        return Text(["UP":"▲","DOWN":"▼","LEFT":"◀","RIGHT":"▶"][label] ?? label)
-            .font(MedievalFont.touchFace)
-            .foregroundColor(isPressed ? .black : color)
-            .frame(width: 58, height: 58)
-            .background(
-                Circle().fill(isPressed
-                    ? LinearGradient(colors: [paleGold, gold],
-                                     startPoint: .top,
-                                     endPoint: .bottom)
-                    : LinearGradient(
-                        colors: [crimsonGlass.opacity(0.72),
-                                 Color.black.opacity(0.55)],
-                        startPoint: .top, endPoint: .bottom)))
-            .overlay(Circle().stroke(
-                LinearGradient(colors: [paleGold, gold],
-                               startPoint: .topLeading,
-                               endPoint: .bottomTrailing),
-                lineWidth: 2))
-            .shadow(color: isPressed ? gold.opacity(0.8)
-                                     : .black.opacity(0.5),
-                    radius: isPressed ? 12 : 6, y: 3)
-            .scaleEffect(isPressed ? 0.92 : 1.0)
-            .animation(.easeOut(duration: 0.08), value: isPressed)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }
-                    .onEnded { _ in pressed.remove(label); feed() }
-            )
+    // MARK: - Face buttons: plain letters, no icons
+
+    private var buttons: some View {
+        ZStack {
+            faceButton("Y").offset(y: -36)
+            faceButton("X").offset(x: -36)
+            faceButton("B").offset(x: 36)
+            faceButton("A").offset(y: 36)
+        }
+        .frame(width: 112, height: 112)
     }
+
+    private func faceButton(_ label: String) -> some View {
+        let isPressed = pressed.contains(label)
+        return Text(label)
+            .font(MedievalFont.touchFace)
+            .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
+            .frame(width: 40, height: 40)
+            .background(Circle().fill(isPressed ? pressedFill : glass))
+            .overlay(Circle().stroke(rim, lineWidth: 1))
+            .scaleEffect(isPressed ? 0.94 : 1.0)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
+            .gesture(pressGesture(label))
+    }
+
+    // MARK: - Shoulders: sword on SWING, shield on GUARD, plain +/−
 
     private func shoulder(_ label: String) -> some View {
         let isPressed = pressed.contains(label)
-        return Text(label == "PLUS" ? "+ START" : label == "MINUS" ? "−" : label)
-            .font(MedievalFont.touchShoulder)
-            .foregroundColor(isPressed ? .black : paleGold)
-            .padding(.vertical, 10)
-            .padding(.horizontal, 22)
-            .background(
-                RoundedRectangle(cornerRadius: 14).fill(isPressed
-                    ? LinearGradient(colors: [paleGold, gold],
-                                     startPoint: .top,
-                                     endPoint: .bottom)
-                    : LinearGradient(
-                        colors: [crimsonGlass.opacity(0.72),
-                                 Color.black.opacity(0.55)],
-                        startPoint: .top, endPoint: .bottom)))
-            .overlay(RoundedRectangle(cornerRadius: 14)
-                .stroke(LinearGradient(colors: [paleGold, gold],
-                                       startPoint: .topLeading,
-                                       endPoint: .bottomTrailing),
-                        lineWidth: 1.8))
-            .shadow(color: isPressed ? gold.opacity(0.8)
-                                     : .black.opacity(0.5),
-                    radius: isPressed ? 12 : 6, y: 3)
-            .scaleEffect(isPressed ? 0.94 : 1.0)
-            .animation(.easeOut(duration: 0.08), value: isPressed)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }
-                    .onEnded { _ in pressed.remove(label); feed() }
-            )
+        return HStack(spacing: 6) {
+            if label == "SWING" {
+                MedievalIcon(kind: .sword,
+                             color: .white.opacity(0.9))
+                    .frame(width: 13, height: 13)
+            } else if label == "GUARD" {
+                MedievalIcon(kind: .shield,
+                             color: .white.opacity(0.9))
+                    .frame(width: 12, height: 12)
+            }
+            Text(label == "PLUS" ? "+ START"
+                 : label == "MINUS" ? "−" : label)
+                .font(MedievalFont.touchShoulder)
+                .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 13)
+        .background(Capsule().fill(isPressed ? pressedFill : glass))
+        .overlay(Capsule().stroke(rim, lineWidth: 1))
+        .scaleEffect(isPressed ? 0.96 : 1.0)
+        .animation(.easeOut(duration: 0.08), value: isPressed)
+        .gesture(pressGesture(label))
+    }
+
+    private func pressGesture(_ label: String) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                if !pressed.contains(label) { buzz() }
+                pressed.insert(label); feed()
+            }
+            .onEnded { _ in pressed.remove(label); feed() }
+    }
+}
+
+// Two hand-drawn glyphs only (no SF Symbol sword exists, and no
+// bundled art to license): sword for SWING, shield for GUARD.
+// Drawn in a unit square, scaled by the caller's frame.
+struct MedievalIcon: View {
+    enum Kind { case sword, shield }
+    var kind: Kind
+    var color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x * w, y: y * h)
+            }
+            func fill(_ pts: [CGPoint]) {
+                var path = Path()
+                path.move(to: pts[0])
+                for pt in pts.dropFirst() { path.addLine(to: pt) }
+                path.closeSubpath()
+                ctx.fill(path, with: .color(color))
+            }
+            func line(_ a: CGPoint, _ b: CGPoint, _ width: CGFloat) {
+                var path = Path()
+                path.move(to: a); path.addLine(to: b)
+                ctx.stroke(path, with: .color(color),
+                           style: StrokeStyle(lineWidth: width * w,
+                                              lineCap: .round))
+            }
+            switch kind {
+            case .sword:
+                // Diagonal blade, crossguard, grip, pommel.
+                fill([p(0.88, 0.06), p(0.94, 0.12), p(0.42, 0.64),
+                      p(0.34, 0.56)])
+                line(p(0.26, 0.58), p(0.50, 0.82), 0.09)
+                line(p(0.38, 0.62), p(0.16, 0.84), 0.11)
+                ctx.fill(Path(ellipseIn: CGRect(
+                    x: 0.05 * w, y: 0.83 * h,
+                    width: 0.16 * w, height: 0.16 * h)),
+                         with: .color(color))
+            case .shield:
+                var path = Path()
+                path.move(to: p(0.50, 0.04))
+                path.addLine(to: p(0.88, 0.16))
+                path.addLine(to: p(0.88, 0.48))
+                path.addQuadCurve(to: p(0.50, 0.97),
+                                  control: p(0.86, 0.82))
+                path.addQuadCurve(to: p(0.12, 0.48),
+                                  control: p(0.14, 0.82))
+                path.addLine(to: p(0.12, 0.16))
+                path.closeSubpath()
+                ctx.fill(path, with: .color(color))
+            }
+        }
     }
 }
