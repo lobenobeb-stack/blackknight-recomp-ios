@@ -59,7 +59,7 @@ else()
   target_sources(bkr_spike PRIVATE runtime/platform/ios/platform_stubs.cpp)
 endif()
 
-foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20 test_milestone22 test_milestone23 test_milestone24)
+foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20 test_milestone22 test_milestone23 test_milestone24 test_milestone25 test_milestone26 test_milestone27)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE bkr_spike m)
   if(NOT MSVC)

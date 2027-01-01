@@ -1,4 +1,4 @@
-// Runtime session orchestrator (milestone 23). GPL-2.0-only.
+// Runtime session orchestrator (milestone 23, GX present m26). GPL-2.0-only.
 // Wires the adapted seams the way upstream runtime/main + kernel/boot
 // do conceptually (public tree audit, docs/UPSTREAM_MAP.md; no code
 // copied): validate private+generated manifests, start guest at DOL
@@ -15,6 +15,9 @@
 #include "../cpu/generated_link.h"
 #include "../input/wpad_hle.h"
 #include "../platform/upstream_platform.h"
+#include "../gx/vertex_loader.h"
+#include "../gx/efb_xfb_metal.h"
+#include "../ios/save_container.h"
 #include "boot_hle.h"
 #include "vi_pacing.h"
 namespace bkr {
@@ -26,6 +29,7 @@ struct SessionConfig {
 struct SessionStats {
   uint64_t frames = 0, presents = 0, guest_steps = 0, uncovered_pcs = 0;
   uint64_t audio_frames_48k = 0, fifo_bytes = 0, input_polls = 0;
+  uint64_t fifo_draws = 0, fifo_vertices = 0, fifo_dropped = 0;
   uint32_t last_uncovered_pc = 0;
 };
 class RuntimeSession {
@@ -36,7 +40,8 @@ class RuntimeSession {
   // matches manifest, entry covered by dispatch or an HLE trap.
   BootStage Start(const InjectionManifest& data,
                   const GeneratedManifest& gen,
-                  const GeneratedModule& mod, DispatchTable& table) {
+                  const GeneratedModule& mod, DispatchTable& table,
+                  void* metal_layer = nullptr) {
     if (ValidatePlatformServices(platform_) != kPlatformOk)
       return BootStage::kManifestInvalid;
     if (EvaluateBootEx(data, gen, table.size()) != BootStage::kReadyToBoot)
@@ -45,8 +50,13 @@ class RuntimeSession {
       return BootStage::kNoGeneratedCode;
     if (!table.Contains(mod.entry_pc) && !hle_.HasTrap(mod.entry_pc))
       return BootStage::kNoGeneratedCode;
+    if (!PlanEfbXfb(640, 480, cfg_.internal_scale).valid)
+      return BootStage::kManifestInvalid;
+    gx_fifo_state_init(&fifo_state_);
+    saves_ = SaveContainer(platform_.documents_path);
+    if (!saves_.EnsureDir()) return BootStage::kManifestInvalid;
     RendererConfig rc; rc.internal_scale = cfg_.internal_scale;
-    if (!platform_.video->Init(nullptr, rc)) return BootStage::kManifestInvalid;
+    if (!platform_.video->Init(metal_layer, rc)) return BootStage::kManifestInvalid;
     if (!platform_.audio->Init(48000)) return BootStage::kManifestInvalid;
     table_ = &table; ctx_ = CpuContext{}; ctx_.pc = mod.entry_pc;
     ctx_.running = true; started_ = true;
@@ -55,13 +65,33 @@ class RuntimeSession {
   }
   void RegisterWpadHle(HleHandler h) { hle_.RegisterWpadTraps(std::move(h)); }
   AxPipeline& ax() { return ax_; }
+  SaveContainer& saves() { return saves_; }
   const SessionStats& stats() const { return stats_; }
   const CpuContext& ctx() const { return ctx_; }
   WpadStatus last_wpad() const { return last_wpad_; }
-  void SubmitFifo(const uint8_t* data, size_t size) {
-    if (!started_ || !data || !size) return;
-    platform_.video->SubmitFIFO(data, size); stats_.fifo_bytes += size;
+  // m26 GX present path: guest FIFO bytes -> Gabe gx_fifo/gx_metal
+  // decode+transform -> vertex_loader DrawQueue -> video backend
+  // (Metal encoder on device) -> VI-paced PresentXFB in RunFrame.
+  // Skeleton framing bytes still go to SubmitFIFO for counting;
+  // only draws carrying real vertices reach SubmitDrawQueue.
+  bool SubmitFifo(const uint8_t* data, size_t size) {
+    if (!started_ || !data || !size) return false;
+    stats_.fifo_bytes += size;
+    DrawQueue queue; VertexLoaderStats vst; gx_metal_draw draw{};
+    if (!SubmitFifoChunk(&fifo_state_, data, size, queue, scratch_,
+                         transformed_, records_, draw, vst)) {
+      stats_.fifo_dropped++;
+      return false;
+    }
+    stats_.fifo_draws += queue.size();
+    stats_.fifo_vertices += queue.total_vertices();
+    stats_.fifo_dropped += vst.dropped_bad_range +
+                            vst.dropped_nonfinite_triangles;
+    if (queue.size()) platform_.video->SubmitDrawQueue(queue);
+    else platform_.video->SubmitFIFO(data, size);
+    return true;
   }
+  const gx_fifo_state& fifo_state() const { return fifo_state_; }
   // One 60Hz guest frame. Returns false when not started or guest
   // stopped on an uncovered PC (stats say where; never faked past).
   bool RunFrame() {
@@ -99,6 +129,7 @@ class RuntimeSession {
   void Shutdown() {
     if (!started_) return;
     platform_.audio->Shutdown(); platform_.video->Shutdown();
+    gx_fifo_state_free(&fifo_state_);
     started_ = false; ctx_.running = false;
   }
  private:
@@ -107,5 +138,10 @@ class RuntimeSession {
   CpuContext ctx_; AxPipeline ax_; ViPacing vi_;
   WpadCallbacks wpad_callbacks_; WpadStatus last_wpad_;
   SessionStats stats_; size_t audio_acc_ = 0; bool started_ = false;
+  gx_fifo_state fifo_state_{};
+  SaveContainer saves_{""};
+  std::vector<gx_vertex> scratch_;
+  std::vector<gx_metal_vertex> transformed_;
+  std::vector<gx_draw_record> records_;
 };
 }  // namespace bkr

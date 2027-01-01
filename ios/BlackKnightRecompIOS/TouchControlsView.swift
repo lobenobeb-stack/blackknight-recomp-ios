@@ -11,6 +11,15 @@ struct TouchControlsView: View {
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
 
+    private func feed() {
+        BKRBridge.setTouchA(pressed.contains("A"), b: pressed.contains("B"),
+                           x: pressed.contains("X"), y: pressed.contains("Y"),
+                           swing: pressed.contains("SWING"),
+                           guard: pressed.contains("GUARD"),
+                           stickX: Double(stickOffset.width / 44),
+                           stickY: Double(-stickOffset.height / 44))
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -50,8 +59,9 @@ struct TouchControlsView: View {
                     let clamped = min(mag, 44)
                     stickOffset = CGSize(width: dx / mag * clamped,
                                          height: dy / mag * clamped)
+                    feed()
                 }
-                .onEnded { _ in stickOffset = .zero }
+                .onEnded { _ in stickOffset = .zero; feed() }
         )
     }
 
@@ -76,8 +86,8 @@ struct TouchControlsView: View {
             .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in pressed.insert(label) }
-                    .onEnded { _ in pressed.remove(label) }
+                    .onChanged { _ in pressed.insert(label); feed() }
+                    .onEnded { _ in pressed.remove(label); feed() }
             )
     }
 
@@ -94,8 +104,8 @@ struct TouchControlsView: View {
                 .stroke(Color.white.opacity(0.6), lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in pressed.insert(label) }
-                    .onEnded { _ in pressed.remove(label) }
+                    .onChanged { _ in pressed.insert(label); feed() }
+                    .onEnded { _ in pressed.remove(label); feed() }
             )
     }
 }

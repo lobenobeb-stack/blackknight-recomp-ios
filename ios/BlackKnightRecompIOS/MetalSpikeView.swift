@@ -10,6 +10,7 @@ struct MetalSpikeView: UIViewRepresentable {
         view.device = MTLCreateSystemDefaultDevice()
         view.clearColor = MTLClearColor(red: 0.25, green: 0.02, blue: 0.05, alpha: 1)
         view.delegate = context.coordinator
+        _ = BKRBridge.attachLayer(view.layer)
         if let device = view.device {
             let src = """
             #include <metal_stdlib>
@@ -39,6 +40,9 @@ struct MetalSpikeView: UIViewRepresentable {
         }
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
         func draw(in view: MTKView) {
+            // Guest session presents through the Metal renderer when
+            // running; spike triangle only proves the layer otherwise.
+            if BKRBridge.tickPlayFrame() { return }
             guard let device = view.device, let drawable = view.currentDrawable,
                   let pass = view.currentRenderPassDescriptor,
                   let cb = commandQueue(device).makeCommandBuffer(),

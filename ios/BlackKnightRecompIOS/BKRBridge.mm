@@ -13,12 +13,19 @@
 #include "kernel/generated_manifest.h"
 #include "cpu/generated_link.h"
 #include "kernel/runtime_session.h"
+#include "cpu/ppc_context_bridge.h"
+#include "gx/metal_renderer.h"
+#include "audio/audio_out_ios.h"
+#include "input/controller_pad.h"
+#include "ios/save_container.h"
+#include "platform/ios/ios_platform.h"
+#include <memory>
 
 @implementation BKRBridge
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS spike (milestone 24). Region %s. "
+      @"BlackKnightRecomp iOS spike (milestone 28). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
       bkr::kGameId, bkr::GeneratedDispatch().size()];
@@ -148,7 +155,145 @@
   lt.Register(0x80003000, [](bkr::CpuContext& c){ c.pc=c.lr; });
   lt.Register(0x80003000, [](bkr::CpuContext& c){ c.pc=c.lr; });
   if (lt.size() != 1 || lt.duplicates() != 1) return NO;
+  // Adapter bridge + save container + input merge (m25-m27).
+  struct FakePpc { uint32_t r[32]{}; double f[32]{}; uint32_t pc=0, lr=0, ctr=0, cr=0, xer=0; };
+  if (bkr::PpcContextCoverage<FakePpc>() != 0x7F) return NO;
+  bkr::CpuContext bc; bc.gpr[3] = 7; bc.pc = 0x80003000;
+  auto fp = bkr::ToPpcContext<FakePpc>(bc);
+  if (fp.r[3] != 7 || fp.pc != 0x80003000) return NO;
+  bkr::MergedInputSource merged;
+  bkr::TouchInput ti; ti.a = true; ti.stick_x = 0.5f;
+  merged.SetTouch(ti);
+  bkr::PadState mp = merged.Poll();
+  if (!(mp.buttons & bkr::kBtnA) || mp.stick_x <= 0) return NO;
+  if (!bkr::IsSafeSaveName("save.bin") || bkr::IsSafeSaveName("../x"))
+    return NO;
   return YES;
+}
+
+// ---- Play session (m28) -------------------------------------------
+namespace {
+struct PlayState {
+  std::unique_ptr<bkr::IVideoBackend> video;
+  std::unique_ptr<bkr::IAudioOut> audio;
+  bkr::MergedInputSource input;
+  std::unique_ptr<bkr::RuntimeSession> session;
+  bkr::DispatchTable table;
+  NSInteger scale = 1;
+  BOOL native60 = NO;
+  BOOL running = NO;
+  NSString* stage = @"not started";
+};
+PlayState& Play() { static PlayState p; return p; }
+NSString* StageName(bkr::BootStage s) {
+  switch (s) {
+    case bkr::BootStage::kNoPrivateData: return @"no private data injected";
+    case bkr::BootStage::kManifestInvalid: return @"manifest invalid";
+    case bkr::BootStage::kBadEntry: return @"bad entry PC";
+    case bkr::BootStage::kNoGeneratedCode:
+      return @"no generated code linked (placeholder build)";
+    case bkr::BootStage::kReadyToBoot: return @"guest running";
+  }
+  return @"unknown stage";
+}
+}  // namespace
+
++ (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60 {
+  Play().scale = scale == 2 ? 2 : 1;
+  Play().native60 = native60;
+}
++ (NSString *)attachLayer:(id)layer {
+  PlayState& p = Play();
+  if (p.running) return p.stage;
+  // Private manifest + GameData scan (injected locally, never imported).
+  NSString* bundle = NSBundle.mainBundle.bundlePath;
+  bkr::InjectionManifest data;
+  bkr::GeneratedManifest gen;
+  NSData* raw = [NSData dataWithContentsOfFile:
+      [bundle stringByAppendingPathComponent:@"PrivateManifest.json"]];
+  if (raw) {
+    NSDictionary* m = [NSJSONSerialization JSONObjectWithData:raw
+                                                      options:0 error:nil];
+    if ([m isKindOfClass:[NSDictionary class]]) {
+      gen.game_id = [m[@"game_id"] UTF8String] ?: "";
+      gen.entry_pc = [m[@"entry_pc"] unsignedIntValue];
+      gen.function_count = [m[@"function_count"] unsignedLongLongValue];
+      gen.dol_sha256 = [m[@"dol_sha256"] UTF8String] ?: "";
+      gen.generated_sha256 = [m[@"generated_sha256"] UTF8String] ?: "";
+      gen.placeholder = [m[@"placeholder"] boolValue];
+      data.game_id = gen.game_id;
+    }
+  }
+  NSString* gd = [bundle stringByAppendingPathComponent:@"GameData"];
+  NSDirectoryEnumerator* en =
+      [NSFileManager.defaultManager enumeratorAtPath:gd];
+  for (NSString* rel in en) {
+    NSDictionary* attrs = en.fileAttributes;
+    if ([attrs[NSFileType] isEqual:NSFileTypeRegular]) {
+      data.files.push_back(rel.UTF8String);
+      data.total_bytes += [attrs[NSFileSize] unsignedLongLongValue];
+    }
+  }
+  const bkr::GeneratedModule& mod = bkr::GeneratedModuleInfo();
+  p.table = bkr::DispatchTable();
+  bkr::BuildDispatch(mod, p.table);
+  p.video.reset(bkr::CreateMetalRenderer());
+  p.audio.reset(bkr::CreateIosAudioOut());
+  if (!p.video || !p.audio) { p.stage = @"platform backend unavailable"; return p.stage; }
+  bkr::PlatformServices plat;
+  plat.video = p.video.get(); plat.audio = p.audio.get();
+  plat.input = &p.input;
+  plat.now_nanos = &bkr::ios::MonotonicNanos;
+  plat.documents_path = bkr::ios::DocumentsPath();
+  plat.bundle_path = bkr::ios::BundlePath();
+  bkr::SessionConfig cfg;
+  cfg.internal_scale = (uint32_t)p.scale;
+  cfg.native60 = p.native60;
+  p.session.reset(new bkr::RuntimeSession(plat, cfg));
+  bkr::BootStage stage = p.session->Start(
+      data, gen, mod, p.table, (__bridge void*)layer);
+  p.running = stage == bkr::BootStage::kReadyToBoot;
+  p.stage = StageName(stage);
+  return p.stage;
+}
++ (NSString *)playStatusSummary { return Play().stage; }
++ (BOOL)tickPlayFrame {
+  PlayState& p = Play();
+  if (!p.running || !p.session) return NO;
+  BOOL covered = p.session->RunFrame() ? YES : NO;
+  if (!covered) {
+    p.stage = [NSString stringWithFormat:
+        @"guest stopped at uncovered PC 0x%08x",
+        p.session->stats().last_uncovered_pc];
+  }
+  return covered;
+}
++ (void)stopPlay {
+  PlayState& p = Play();
+  if (p.session) p.session->Shutdown();
+  p.session.reset(); p.video.reset(); p.audio.reset();
+  p.running = NO; p.stage = @"not started";
+}
++ (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
+            swing:(BOOL)swing guard:(BOOL)guard
+           stickX:(double)stickX stickY:(double)stickY {
+  bkr::TouchInput t;
+  t.a = a; t.b = b; t.x = x; t.y = y; t.swing = swing; t.guard = guard;
+  t.stick_x = (float)stickX; t.stick_y = (float)stickY;
+  Play().input.SetTouch(t);
+}
++ (void)setControllerConnected:(BOOL)connected a:(BOOL)a b:(BOOL)b
+                             x:(BOOL)x y:(BOOL)y
+                  leftShoulder:(BOOL)leftShoulder
+                 rightShoulder:(BOOL)rightShoulder
+                        stickX:(double)stickX stickY:(double)stickY
+                        rightX:(double)rightX rightY:(double)rightY {
+  bkr::ControllerInput c;
+  c.connected = connected; c.a = a; c.b = b; c.x = x; c.y = y;
+  c.left_shoulder = leftShoulder; c.right_shoulder = rightShoulder;
+  c.stick_x = (float)stickX; c.stick_y = (float)stickY;
+  c.right_x = (float)rightX; c.right_y = (float)rightY;
+  Play().input.SetController(c);
 }
 
 @end

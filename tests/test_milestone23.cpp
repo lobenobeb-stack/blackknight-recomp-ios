@@ -11,7 +11,7 @@ int main(){
   PadState pad; pad.buttons=kBtnA; pad.stick_x=0.5f; input.script={pad};
   PlatformServices plat; plat.video=&video; plat.audio=&audio;
   plat.input=&input; plat.now_nanos=&Now;
-  plat.documents_path="/docs"; plat.bundle_path="/bundle";
+  plat.documents_path="/tmp/bkr-test-docs"; plat.bundle_path="/bundle";
   assert(ValidatePlatformServices(plat)==kPlatformOk);
   PlatformServices incomplete=plat; incomplete.audio=nullptr;
   assert(ValidatePlatformServices(incomplete)==kMissingAudio);

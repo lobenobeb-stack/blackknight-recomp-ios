@@ -1,11 +1,59 @@
-# Status — 2026-12-31 (milestones 22-24: generated-module linking contract, upstream platform/session seams, manifest + private-build tooling, no ISO importer)
+# Status — 2026-12-31 (milestones 25-28: private adapter generator, GX present wiring, save/input merge, play-session bridge; no ISO importer)
 
 Honest status: **NOT playable. No first-level proof. No iPhone proof.**
-This build is the launcher shell + runtime skeleton; Play shows the
-Metal spike and touchscreen test, and says so on screen.
+Launcher + runtime skeleton; Play now attempts a real RuntimeSession
+start and reports the honest boot stage on screen (placeholder build
+refuses guest execution). Final playable IPA gates are listed below.
 
 ## Done
-- Milestones 22-24 (this run; Gabe generated code locally on Windows
+- Milestones 25-28 (this run; Gabe wants final product. Facts: his
+  generated code private on Windows, 28819 functions, manifest entry
+  0x80006124 placeholder false; 22-24 pushed 19d144c; still NOT
+  playable, no game/generated data pulled or uploaded here):
+  m25 private adapter generator tools/generate_adapter.py: runs only
+  on Gabe's PC, discovers real generated signatures (ctx / ctx+base /
+  PPC_FUNC macro) in his generated headers/sources + functions.json,
+  emits generated_adapter.cpp into his private generated dir (one
+  thunk per guest PC, GeneratedDispatch/GeneratedModuleInfo),
+  refuses overwrite/duplicate PC/entry-or-count mismatch vs manifest
+  (must discover exactly 28819) and unrecognised declarations past
+  threshold; stdout/report counts+signature kinds only, symbol names
+  stay local. runtime/cpu/ppc_context_bridge.h converts CpuContext
+  <-> discovered PPC context type via member detection (r/gpr, f/fpr,
+  pc/lr/ctr/cr/xer) + guest-base slot for ctx+base signatures.
+  Synthetic adapter compiles/links/runs in test_tools.
+  m26 Metal GX present wiring: IVideoBackend::SubmitDrawQueue
+  (MetalRenderer queues PlannedDraws for PresentXFB encode; counting
+  backend captures), RuntimeSession owns gx_fifo_state+scratch and
+  SubmitFifo now decodes real FIFO via Gabe gx_metal vertex loader
+  into DrawQueue -> video (skeleton bytes counted via SubmitFIFO,
+  drops counted), EFB/XFB plan validated at Start, Start takes the
+  CAMetalLayer pointer. Synthetic FIFO triangle reaches backend.
+  m27 save container + input merge: runtime/ios/save_container.h
+  (Documents NAND title dir, atomic tmp+rename writes, safe names,
+  16MiB/file + 128MiB total quota, list+checksum, .tmp orphans
+  ignored) wired into RuntimeSession::saves(); runtime/input/
+  controller_pad.h ControllerInput mapping (shoulders guard/swing,
+  right-stick tilt), MergePads (buttons OR, stronger stick, swing
+  accel wins), MergedInputSource for the session.
+  m28 play-session bridge + CI risk: BKRBridge owns RuntimeSession
+  (Metal renderer + AVAudioEngine + merged input + saves), scans
+  injected GameData + PrivateManifest.json, builds dispatch from
+  linked module, attachLayer/tickPlayFrame/stopPlay + touch and
+  GameController feeds; Swift Play configures scale/native60,
+  MTKView attaches layer + ticks guest frame per draw (spike
+  triangle only when session not running), TouchControls feed the
+  bridge, GameView polls GCController at 60Hz, status label shows
+  honest stage/uncovered PC. static_check extended (tools present,
+  no generated_adapter.cpp in repo, GameController framework,
+  bridge play symbols, new headers); bridge status milestone 28 +
+  self-test covers m25-m27 seams.
+  Tests: fresh Release ctest 31/31 (milestones 1-20,22-27,
+  test_tools incl. synthetic adapter compile/link/run + manifest/
+  private-spec, static_check); headers standalone; YAML/plist parse;
+  ARM64 fiber asm compiles. Swift/Metal/ObjC++ macOS compile still
+  CI-gated/unproven. Milestones 25-28 local only, not pushed.
+- Milestones 22-24 (previous run; Gabe generated code locally on Windows
   2026-12-31: upstream 497c652, 28819 functions, 277 files, private,
   never uploaded/pulled here; still NOT playable):
   m22 generated dispatch linking contract: runtime/cpu/generated_link.h
@@ -266,18 +314,23 @@ Metal spike and touchscreen test, and says so on screen.
 - Upstream re-check: HEAD still 497c6526 (2026-11-16), dormant.
 
 ## Not done / remaining gates
-1. First successful CI run: Gabe made the code repo public
-   2026-12-31 (clean code only) and pushed milestones 13-21
-   (72df48c); Codemagic/GitHub Actions Mac build + unsigned IPA +
-   SideStore test still pending. macOS compile of Swift/Metal/
-   ObjC++ unproven until then. Milestones 22-24 local only.
-2. SideStore install + on-phone launcher/spike/self-test verification.
-3. Generated code: Gabe ran upstream recompiler locally 2026-12-31
-   (28819 functions, 277 files, private). Remaining: private adapter
-   TU matching upstream generated signatures (verify against his
-   local generated tree, do not guess), make_manifest.py run,
-   private build linking generated dir (private Mac/secure CI only,
-   never public CI), inject_private.py, SideStore.
+1. Push milestones 25-28, then first successful CI run (Codemagic
+   or GitHub Actions Mac, repo public clean code only): unsigned
+   IPA + SideStore launcher/self-test/play-stage verification.
+   macOS compile of Swift/Metal/ObjC++ unproven until then; fix
+   compile errors from that log, do not guess.
+2. On Gabe's PC: run tools/generate_adapter.py against his private
+   generated tree + functions.json + manifest (must discover
+   exactly 28819, entry 0x80006124); resolve any unrecognised
+   signature shapes it reports (counts only) in the generator.
+3. Private build linking generated dir + adapter (private Mac or
+   secure CI with the generated dir present, never public CI):
+   prepare_private_build.py spec, xcodebuild unsigned, then
+   inject_private.py GameData/Artwork/manifest on Windows,
+   SideStore install. Generated TUs may need upstream runtime
+   headers/shims (PPCContext layout, guest-base addressing vs
+   masked arena, SPR/timebase, fiber/OS primitives) -- that
+   adaptation is proven only by that private compile+boot.
 4. Adapt upstream runtime (cpu/kernel/hw/Wii-IOS/GX front-end/AX/WPAD)
    under GPL with per-file notices; per-set texcoord FIFO decode done m19,
    indirect packed decode + specular/attenuation done m18

@@ -1,0 +1,95 @@
+// Physical controller -> PadState + touch/controller merge (m27).
+// GPL-2.0-only. Swift GameController polling fills ControllerInput;
+// this header is the single mapping place (host-testable), mirroring
+// touch_pad.h. Merge rule: buttons OR, stick from whichever source
+// has larger magnitude (controller wins ties), accel from the
+// active swing source. No fake input: disconnected = neutral.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include "input.h"
+#include "motion_synth.h"
+#include "touch_pad.h"
+#include "wpad_hle.h"
+namespace bkr {
+struct ControllerInput {
+  bool connected = false;
+  bool a = false, b = false, x = false, y = false;
+  bool plus = false, minus = false, home = false;
+  bool dpad_up = false, dpad_down = false, dpad_left = false,
+       dpad_right = false;
+  bool left_shoulder = false;   // guard
+  bool right_shoulder = false;  // swing (edge handled by caller flag)
+  bool swing_pressed = false;
+  float stick_x = 0, stick_y = 0;    // left stick = Nunchuk
+  float right_x = 0, right_y = 0;    // right stick tilt -> accel lean
+};
+inline PadState ControllerToPad(const ControllerInput& c,
+                                MotionSynth& motion) {
+  PadState p;
+  p.connected = c.connected;
+  if (!c.connected) return p;
+  if (c.a) p.buttons |= kBtnA;
+  if (c.b || c.left_shoulder) p.buttons |= kBtnB;
+  if (c.x) p.buttons |= kBtn1;
+  if (c.y) p.buttons |= kBtn2;
+  if (c.plus) p.buttons |= kBtnPlus;
+  if (c.minus) p.buttons |= kBtnMinus;
+  if (c.home) p.buttons |= kBtnHome;
+  if (c.dpad_up) p.buttons |= kBtnUp;
+  if (c.dpad_down) p.buttons |= kBtnDown;
+  if (c.dpad_left) p.buttons |= kBtnLeft;
+  if (c.dpad_right) p.buttons |= kBtnRight;
+  float sx = ApplyDeadzone(std::clamp(c.stick_x, -1.0f, 1.0f));
+  float sy = ApplyDeadzone(std::clamp(c.stick_y, -1.0f, 1.0f));
+  float mag = std::sqrt(sx * sx + sy * sy);
+  if (mag > 1.0f) { sx /= mag; sy /= mag; }
+  p.stick_x = sx; p.stick_y = sy;
+  // Right-stick lean tilts the remote (upstream tilt mapping shape).
+  p.accel_x = std::clamp(c.right_x, -1.0f, 1.0f) * 0.5f;
+  p.accel_y = std::clamp(c.right_y, -1.0f, 1.0f) * 0.5f;
+  if (c.swing_pressed || c.right_shoulder) motion.Swing();
+  return motion.Apply(p);
+}
+inline PadState MergePads(const PadState& touch, const PadState& pad) {
+  if (!pad.connected) return touch;
+  if (!touch.connected) return pad;
+  PadState m;
+  m.connected = true;
+  m.buttons = touch.buttons | pad.buttons;
+  float tm = touch.stick_x * touch.stick_x + touch.stick_y * touch.stick_y;
+  float pm = pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y;
+  const PadState& stick = pm >= tm ? pad : touch;
+  m.stick_x = stick.stick_x; m.stick_y = stick.stick_y;
+  // Accel: whichever deviates more from rest (swing pulse wins).
+  auto dev = [](const PadState& s) {
+    return std::fabs(s.accel_x) + std::fabs(s.accel_y) +
+           std::fabs(s.accel_z - 1.0f);
+  };
+  const PadState& acc = dev(pad) >= dev(touch) ? pad : touch;
+  m.accel_x = acc.accel_x; m.accel_y = acc.accel_y; m.accel_z = acc.accel_z;
+  return m;
+}
+// Input source feeding RuntimeSession: latest touch + controller
+// states set from the shell (Swift/bridge), merged on Poll.
+class MergedInputSource : public IInputSource {
+ public:
+  void SetTouch(const TouchInput& t) { touch_ = t; }
+  void SetController(const ControllerInput& c) { controller_ = c; }
+  PadState Poll() override {
+    polls++;
+    PadState t = TouchToPad(touch_, touch_motion_);
+    PadState c = ControllerToPad(controller_, pad_motion_);
+    touch_.swing = false;             // edge-triggered, consumed once
+    controller_.swing_pressed = false;
+    return MergePads(t, c);
+  }
+  uint64_t polls = 0;
+
+ private:
+  TouchInput touch_{};
+  ControllerInput controller_{};
+  MotionSynth touch_motion_, pad_motion_;
+};
+}  // namespace bkr

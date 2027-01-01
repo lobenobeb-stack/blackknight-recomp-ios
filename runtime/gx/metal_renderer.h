@@ -8,6 +8,7 @@
 #include <cstdint>
 #include "msl_emitter.h"
 #include "texture_execution.h"
+#include "draw_queue.h"
 
 namespace bkr {
 
@@ -34,6 +35,12 @@ class IVideoBackend {
   virtual void BeginFrame() = 0;
   // GX FIFO bytes decoded by portable gx_fifo front-end (fork step).
   virtual void SubmitFIFO(const uint8_t* data, size_t size) = 0;
+  // Decoded draws with real vertices (m26: session FIFO -> Gabe
+  // gx_metal vertex loader -> here). Default counts via stats only;
+  // Metal backend queues them for the next PresentXFB encode.
+  virtual void SubmitDrawQueue(const DrawQueue& q) {
+    (void)q;
+  }
   // Upload decoded RGBA8 mip levels as an MTLTexture + sampler
   // (milestone 12 execution seam). Default: unsupported (host stub);
   // Metal backend executes PlanUploadExecution commands. Draws whose

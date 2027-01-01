@@ -1,4 +1,4 @@
-# Private build: generated code -> iOS (milestones 22-24)
+# Private build: generated code -> iOS (milestones 22-28)
 
 Generated code and GameData are Gabe's, produced locally from his own
 USA disc (upstream `tools/build_generated.py`: 28819 functions, 277
@@ -23,9 +23,17 @@ Exactly one TU defines `bkr::GeneratedDispatch()` and
 
 1. Generate (done 2026-12-31): upstream `python tools/build_generated.py`
    with his extracted DATA in `game/extracted/DATA`.
-2. Write the private adapter TU into the generated dir (next coding
-   gate: thunk signature must match upstream generated headers --
-   verify against his local generated tree, do not guess).
+2. Generate the private adapter TU locally (m25; discovers the real
+   signatures in his generated tree, counts only on stdout, refuses
+   count/entry mismatch vs manifest and unrecognised declarations):
+   `python tools/generate_adapter.py
+   --generated-dir <upstream>/generated
+   --functions-json <upstream>/out/RENE8P/functions.json
+   --manifest <private>/manifest.json`
+   Emits `<upstream>/generated/generated_adapter.cpp` (thunks via
+   runtime/cpu/ppc_context_bridge.h). Manifest first if not done:
+   Gabe's manifest exists (entry 0x80006124, 28819, placeholder
+   false, 2026-12-31), so adapter must discover exactly 28819.
 3. Manifest (hashes/counts only, contents never printed):
    `python tools/make_manifest.py --dol <private>/GameData/main.dol
    --generated-dir <upstream>/generated
@@ -41,9 +49,13 @@ Exactly one TU defines `bkr::GeneratedDispatch()` and
 5. Inject GameData/Artwork/manifest into the unsigned IPA locally:
    `python tools/inject_private.py --ipa <clean.ipa>
    --private-dir <private> --out SonicAndTheBlackKnight.ipa`
-6. SideStore install; launcher Play validates manifest + linked
-   module + entry coverage before stepping guest code
-   (runtime/kernel/runtime_session.h). No ISO importer anywhere.
+6. SideStore install; launcher Play (m28 bridge) scans injected
+   GameData + PrivateManifest.json, builds dispatch from the linked
+   module, starts RuntimeSession with the MTKView CAMetalLayer
+   (Metal GX present m26, AVAudioEngine, merged touch/GameController
+   input m27, save container in Documents), ticks one guest frame
+   per MTKView draw, and shows the honest boot stage / uncovered PC.
+   No ISO importer anywhere.
 
 ## Honest gates
 

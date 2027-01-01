@@ -18,7 +18,8 @@ declared = set(re.findall(r"\+\s*\([^)]*\)\s*(\w+)", bridge_h))
 for swift in (root / "ios/BlackKnightRecompIOS").glob("*.swift"):
     text = swift.read_text()
     for call in re.findall(r"BKRBridge\.(\w+)\(", text):
-        chk(call in declared, f"{swift.name}: BKRBridge.{call} not declared")
+        chk(call in declared or any(d.startswith(call) for d in declared),
+        f"{swift.name}: BKRBridge.{call} not declared")  # Swift-ified WithX:
     chk("documentPicker" not in text and "fileImporter" not in text,
         f"{swift.name}: ISO importer UI present (forbidden)")
     chk(text.count("{") == text.count("}"), f"{swift.name}: brace imbalance")
@@ -39,6 +40,21 @@ for ci in (".github/workflows/ios.yml", "codemagic.yaml"):
 for mm in list((root / "ios").rglob("*.mm")) + list((root / "runtime").rglob("*.mm")):
     text = mm.read_text()
     chk(text.count("{") == text.count("}"), f"{mm.name}: brace imbalance")
+# m28: adapter generator + play wiring present, no private adapter in repo
+for tool in ("generate_adapter.py", "make_manifest.py",
+             "prepare_private_build.py", "inject_private.py"):
+    chk((root / "tools" / tool).exists(), f"tools/{tool} missing")
+chk(not list(root.rglob("generated_adapter.cpp")),
+    "generated_adapter.cpp must never be in repo (private)")
+chk("GameController.framework" in yml, "project.yml GameController missing")
+bridge_mm = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
+for sym in ("attachLayer", "tickPlayFrame", "setTouchA",
+            "setControllerConnected", "RuntimeSession"):
+    chk(sym in bridge_mm, f"BKRBridge.mm missing {sym}")
+for hdr in ("runtime/cpu/ppc_context_bridge.h",
+            "runtime/input/controller_pad.h",
+            "runtime/ios/save_container.h"):
+    chk((root / hdr).exists(), f"{hdr} missing")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 print("static_check ok")

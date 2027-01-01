@@ -48,6 +48,10 @@ class CountingVideoBackend : public IVideoBackend {
   void SubmitFIFO(const uint8_t* data, size_t size) override {
     if (data && size) { fifo_bytes += size; fifo_submits++; }
   }
+  void SubmitDrawQueue(const DrawQueue& q) override {
+    draw_queues++; queued_draws += q.size();
+    queued_vertices += q.total_vertices();
+  }
   void PresentXFB() override { presents++; }
   void Shutdown() override { initialized = false; }
   FrameStats stats() const override {
@@ -55,6 +59,7 @@ class CountingVideoBackend : public IVideoBackend {
   }
   RendererConfig cfg; bool initialized = false;
   uint64_t frames_begun = 0, fifo_bytes = 0, fifo_submits = 0, presents = 0;
+  uint64_t draw_queues = 0, queued_draws = 0, queued_vertices = 0;
 };
 // Host/test input: scripted pad states, last one repeats.
 class ScriptedInput : public IInputSource {

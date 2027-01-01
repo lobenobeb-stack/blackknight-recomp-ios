@@ -148,6 +148,17 @@ class MetalRenderer final : public IVideoBackend {
         pending_.push_back({plan[i], q.cmds()[i]});
   }
 
+  // m26: decoded draws from the session vertex loader queue for the
+  // next present encode (same pending_ path as SubmitFIFO plans).
+  void SubmitDrawQueue(const DrawQueue& q) override {
+    auto plan = PlanFrame(q, cache_);
+    stats_.draw_calls += plan.size();
+    stats_.pipeline_compiles = cache_.compiles();
+    for (size_t i = 0; i < plan.size() && i < q.cmds().size(); i++)
+      if (plan[i].has_vertices)
+        pending_.push_back({plan[i], q.cmds()[i]});
+  }
+
   void PresentXFB() override {
     if (!queue_ || !layer_) return;
     id<CAMetalDrawable> drawable = [layer_ nextDrawable];

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import GameController
 
 // Medieval crimson/gold launcher, always horizontal. Settings persist via
 // AppStorage; they are read by the runtime shell when the adapted core
@@ -54,6 +55,7 @@ struct LauncherView: View {
             }
             if playing {
                 GameView(opacity: touchOpacity, leftHanded: leftHanded) {
+                    BKRBridge.stopPlay()
                     playing = false
                 }
             } else {
@@ -110,6 +112,8 @@ struct LauncherView: View {
             Text("Native iOS recompilation — spike build, not playable yet")
                 .foregroundColor(.white.opacity(0.8))
             Button {
+                BKRBridge.configurePlay(withScale: internalScale,
+                                        native60: fpsMode == "native60")
                 playing = true
             } label: {
                 Text("▶  PLAY")
@@ -195,6 +199,26 @@ struct GameView: View {
     var opacity: Double
     var leftHanded: Bool
     var onExit: () -> Void
+    private let padTimer = Timer.publish(every: 1.0 / 60.0,
+                                         on: .main, in: .common).autoconnect()
+    private func pollController() {
+        guard let pad = GCController.current?.extendedGamepad else {
+            BKRBridge.setControllerConnected(false, a: false, b: false,
+                x: false, y: false, leftShoulder: false,
+                rightShoulder: false, stickX: 0, stickY: 0,
+                rightX: 0, rightY: 0)
+            return
+        }
+        BKRBridge.setControllerConnected(true,
+            a: pad.buttonA.isPressed, b: pad.buttonB.isPressed,
+            x: pad.buttonX.isPressed, y: pad.buttonY.isPressed,
+            leftShoulder: pad.leftShoulder.isPressed,
+            rightShoulder: pad.rightShoulder.isPressed,
+            stickX: Double(pad.leftThumbstick.xAxis.value),
+            stickY: Double(pad.leftThumbstick.yAxis.value),
+            rightX: Double(pad.rightThumbstick.xAxis.value),
+            rightY: Double(pad.rightThumbstick.yAxis.value))
+    }
 
     var body: some View {
         ZStack {
@@ -209,7 +233,7 @@ struct GameView: View {
                         .background(Color.black.opacity(0.45))
                         .cornerRadius(8)
                     Spacer()
-                    Text("Spike build — not playable yet")
+                    Text(BKRBridge.playStatusSummary())
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.85))
                         .padding(8)
@@ -220,5 +244,6 @@ struct GameView: View {
             }
             .padding()
         }
+        .onReceive(padTimer) { _ in pollController() }
     }
 }

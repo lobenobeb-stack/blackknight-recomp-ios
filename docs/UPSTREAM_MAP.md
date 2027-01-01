@@ -19,7 +19,7 @@ addresses, WPADData layout, PI bits, and IOS FS semantics.
 | input | wpad_hle/motion/gamepad | input/wpad_hle, wpad_traps, touch_pad, motion_synth | traps+packing done; KPAD pump wiring pending |
 | platform | win32/linux fiber/window/input | platform/ios fiber_arm64, ios_platform, platform/upstream_platform (m23 services seam) | iOS platform seam done; CI compile unproven |
 | stripped | ui/mods/net/install/tas, D3D11, XAudio/SDL/XInput, EU/JP | — | excluded by design (USA RENE8P only) |
-| tools | recomp.py/dol.py/ppc.py/rso.py | generated_placeholder + cpu/generated_link (m22) + BKR_GENERATED_DIR + tools/make_manifest.py + prepare_private_build.py (m24) | Gabe generated 28819 fns/277 files locally 2026-12-31; private, never committed; adapter TU is next gate |
+| tools | recomp.py/dol.py/ppc.py/rso.py | generated_placeholder + cpu/generated_link (m22) + BKR_GENERATED_DIR + tools/make_manifest.py + prepare_private_build.py (m24) | Gabe generated 28819 fns/277 files locally 2026-12-31; private, never committed; adapter generator m25 (local discovery, counts only); GX present m26, saves/input m27, play bridge m28 |
 
 Remaining gates unchanged: private-repo push + first CI run,
 SideStore phone test, generated-code privacy route, then boot to
