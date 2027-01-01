@@ -3,7 +3,7 @@
 sources exist, Swift<->bridge symbols match, Info.plist parses, no
 ISO-importer UI, placeholder dispatch stays empty, private paths are
 gitignored, CI still runs ctest + xcodebuild, brace balance."""
-import pathlib, plistlib, re, sys
+import pathlib, re, plistlib, re, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 errs = []
 def chk(cond, msg):
@@ -597,3 +597,9 @@ chk("pressedRim" in touch and "MedievalIcon(kind: .sword" in touch
 
 chk("0xCD800000" in (root / "runtime/hw/hollywood.h").read_text(),
     "m65 IPC mailbox must be at 0xCD800000")
+
+# m65b: Swift unicode escapes need braces \u{...}
+for _f in pathlib.Path("ios").rglob("*.swift"):
+    _t=_f.read_text(errors="ignore")
+    _code="\n".join(l for l in _t.splitlines() if not l.strip().startswith("//"))
+    assert not re.search(r"\\u[0-9a-fA-F]{4}", _code), f"Swift unicode escape missing braces in {_f}"

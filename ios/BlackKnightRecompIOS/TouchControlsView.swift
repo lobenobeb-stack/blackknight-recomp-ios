@@ -191,7 +191,7 @@ struct TouchControlsView: View {
                 .gesture(pressGesture(label)))
         }
         return AnyView(
-            Text(label == "PLUS" ? "+ START" : "\u2212")
+            Text(label == "PLUS" ? "+ START" : "\u{2212}")
                 .font(MedievalFont.touchShoulder)
                 .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
                 .padding(.vertical, 7)
