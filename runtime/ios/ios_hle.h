@@ -235,15 +235,29 @@ class IosHle {
                   uint32_t out, uint32_t out_len) {
     stats.di_ioctls++;
     switch (cmd) {
-      case 0x71:  // DVDLowRead
-      case 0x77: {  // DVDLowUnencryptedRead
-        if (!in || in_len < 8 || !out || !out_len || !di_read)
-          return kFsInvalid;
-        uint64_t off = (uint64_t)Rd(in) << 2;
+      case 0x71:  // DVDLowRead: in[0]=cmd<<24 in[1]=len in[2]=off>>2
+      case 0x8D: {  // DVDLowUnencryptedRead
+        if (!in || in_len < 12 || !out || !out_len || !di_read)
+          return 0x80;  // DI bad-arg bitmask
         uint32_t len = Rd(in + 4);
+        uint64_t off = (uint64_t)Rd(in + 8) << 2;
         if (len > out_len) len = out_len;
-        return di_read(off, out, len) ? kFsOk : kFsInvalid;
+        return di_read(off, out, len) ? 1 : 2;  // DI success=1
       }
+      case 0x70:  // ReadDiskID
+        if (!out || out_len < 32) return 0x80;
+        { static const uint8_t kId[8]={'R','E','N','E','8','P',0,0};
+          std::vector<uint8_t> b(32,0); std::memcpy(b.data(),kId,8);
+          mem->write_bytes(out,b.data(),32); }
+        return 1;
+      case 0x88:  // GetCoverStatus: cover closed, disc present
+        if (out && out_len >= 4) mem->st32(out, 0x2);
+        return 1;
+      case 0x8A: case 0x8C: case 0xAB: case 0xD2: case 0xDD:
+        return 1;  // Reset/ClosePartition/Seek/StopLaser/SetMaxRot
+      case 0xE0:  // RequestError: no error
+        if (out && out_len >= 4) mem->st32(out, 0);
+        return 1;
       case 0x74:  // DVDLowGetCoverStatus
       case 0x7A:  // DVDLowGetStatusRegister
       case 0x7B:  // DVDLowGetCoverRegister
@@ -333,13 +347,13 @@ class IosHle {
       Vec v{Rd(vec + 8 * i), Rd(vec + 8 * i + 4)};
       (i < in_count ? in : out).push_back(v);
     }
-    if (fd->kind == Fd::kDi && (cmd == 0x71 || cmd == 0x77)) {
+    if (fd->kind == Fd::kDi && (cmd == 0x71 || cmd == 0x8D)) {
       stats.di_ioctls++;
-      if (in.empty() || out.empty() || in[0].len < 8 || !di_read)
-        return kFsInvalid;
-      uint64_t off = (uint64_t)Rd(in[0].addr) << 2;
+      if (in.empty() || out.empty() || in[0].len < 12 || !di_read)
+        return 0x80;
       uint32_t len = std::min(Rd(in[0].addr + 4), out[0].len);
-      return di_read(off, out[0].addr, len) ? kFsOk : kFsInvalid;
+      uint64_t off = (uint64_t)Rd(in[0].addr + 8) << 2;
+      return di_read(off, out[0].addr, len) ? 1 : 2;
     }
     if (fd->kind == Fd::kFs && cmd == 4) {  // ISFS_ReadDir ioctlv
       if (in.empty() || out.size() < 2) return kFsInvalid;

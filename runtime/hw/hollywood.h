@@ -215,8 +215,8 @@ struct Hollywood {
       // forever, so the DI line re-pended after every ack and
       // DVD completion waits spun in the IRQ handler.
       uint32_t written = merged;
-      regs_[key] = (written & ~0x26u) |
-                   (old_reg & 0x26u & ~written);
+      regs_[key] = (written & ~0x54u) |
+                   (old_reg & 0x54u & ~written);
       RefreshLevels();
     } else if (block == 0x006000 && off == 0x1C && (merged & 1u)) {
       DiTransfer();
@@ -305,30 +305,22 @@ struct Hollywood {
     }
     if (off != 0x04) return;
     uint32_t want = (ipc_ctrl_ & ~mask) | (v & mask);
-    // Guest-writable: X1 send (bit0), X2 reply-ack (bit2), IRQ
-    // enable (bit4). Y1/Y2 (bits1/3) are ARM-owned: guest clears
-    // them by writing 0 (RMW), writing 1 keeps them.
-    uint32_t next = ipc_ctrl_ & 0x0Au;          // keep Y1/Y2
-    next |= want & 0x15u;                        // X1/X2/IRQEN
-    if (!(want & 0x2u)) next &= ~0x2u;
-    if (!(want & 0x8u)) next &= ~0x8u;
+    // WiiBrew PPCCTRL: X1=bit0 send, Y2=bit1 ack, Y1=bit2 reply,
+    // X2=bit3 relaunch, IY1=bit4, IY2=bit5. Y1/Y2 write-1-to-clear.
+    uint32_t next = ipc_ctrl_;
+    next = (next & ~0x39u) | (want & 0x39u);  // X1/X2/IY1/IY2
+    if (want & 0x02u) next &= ~0x02u;         // ack Y2
+    if (want & 0x04u) next &= ~0x04u;         // ack Y1
     ipc_ctrl_ = next;
-    if (next & 0x4u) {  // X2: reply acknowledged
-      ipc_ctrl_ &= ~0xCu;
-      pi_.SetLevel(kPiIpc, false);
-      UpdateIrq();
-    }
     if (ipc_ctrl_ & 0x1u) {  // X1: request to IOS
       ipc_ctrl_ &= ~0x1u;
       stats.ipc_requests++;
       int32_t result = on_ipc ? on_ipc(ipc_msg_) : -106;
       if (result < 0) stats.ipc_errors++;
       ipc_arm_msg_ = ipc_msg_;
-      ipc_ctrl_ |= 0x2u | 0x8u;                  // Y1 ack + Y2 reply
-      if (ipc_ctrl_ & 0x10u) ipc_ctrl_ |= 0x20u; // IRQ flag
-      pi_.SetLevel(kPiIpc, true);
-      UpdateIrq();
+      ipc_ctrl_ |= 0x02u | 0x04u;  // Y2 ack + Y1 reply
     }
+    RefreshLevels();
   }
   uint32_t Reg(uint32_t block_off) const {
     auto it = regs_.find(block_off);
@@ -337,7 +329,11 @@ struct Hollywood {
   // Recompute level lines from device status registers after acks.
   void RefreshLevels() {
     uint32_t disr = Reg(0x006000);
-    pi_.SetLevel(kPiDi, (disr & 0x6u) != 0);
+    pi_.SetLevel(kPiDi, ((disr & 0x10u) && (disr & 0x08u)) ||
+                        ((disr & 0x04u) && (disr & 0x02u)) ||
+                        ((disr & 0x40u) && (disr & 0x20u)));
+    pi_.SetLevel(kPiIpc, ((ipc_ctrl_ & 0x04u) && (ipc_ctrl_ & 0x10u)) ||
+                         ((ipc_ctrl_ & 0x02u) && (ipc_ctrl_ & 0x20u)));
     uint32_t aicr = Reg(0x006C00);
     pi_.SetLevel(kPiAi, (aicr & 0x8u) != 0);
     if (!pe_token_status_) pi_.SetLevel(kPiPeToken, false);
@@ -359,7 +355,7 @@ struct Hollywood {
     bool ok = false;
     switch (cmd >> 24) {
       case 0x71:  // DVDLowRead
-      case 0x77:  // DVDLowUnencryptedRead (same virtual extents)
+      case 0x8D:  // DVDLowUnencryptedRead (same virtual extents)
         ok = on_di_read && on_di_read((uint64_t)word_off << 2, mar, len);
         break;
       case 0xA8:  // read disc ID
@@ -380,7 +376,7 @@ struct Hollywood {
     if (ok) { stats.di_transfers++; stats.di_bytes += len; }
     else stats.di_errors++;
     regs_[0x00601C] &= ~1u;
-    regs_[0x006000] |= ok ? 0x2u : 0x6u;
+    regs_[0x006000] |= ok ? 0x10u : 0x04u;  // TCINT / DEINT
     RefreshLevels();
   }
   void DspDma(uint32_t ctrl) {

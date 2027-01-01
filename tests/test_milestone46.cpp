@@ -69,11 +69,13 @@ int main() {
   wr(0xCC006014, 0x80004000u);  // DIMAR
   wr(0xCC006018, 32);           // DILENGTH
   wr(0xCC00601C, 1);            // DICR start
-  assert((rd(0xCC006000) & 0x2u) && (hw.pi_cause() & kPiDi) && irq);
-  wr(0xCC006000, 0x18u);        // masks only, status bits written 0
-  assert((rd(0xCC006000) & 0x2u) && (hw.pi_cause() & kPiDi));
-  wr(0xCC006000, 0x1Au);        // write-1-to-clear TCINT + masks
-  assert((rd(0xCC006000) & 0x2u) == 0);
+  assert((rd(0xCC006000) & 0x10u));  // TCINT set
+  wr(0xCC006000, 0x08u);        // TCINTMASK enable
+  assert((hw.pi_cause() & kPiDi) && irq);
+  wr(0xCC006000, 0x08u);        // TCINTMASK only, status bits written 0
+  assert((rd(0xCC006000) & 0x10u) && (hw.pi_cause() & kPiDi));
+  wr(0xCC006000, 0x18u);        // write-1-to-clear TCINT + mask
+  assert((rd(0xCC006000) & 0x10u) == 0);
   assert((hw.pi_cause() & kPiDi) == 0 && !irq);
 
   // 4. AI interrupt: enable + threshold, retrace crosses it,

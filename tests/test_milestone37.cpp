@@ -111,12 +111,12 @@ int main() {
   // readdir + getusage ioctlv, ES title id, unknown device error.
   auto ipc = [&](uint32_t req) {
     mmio_write32(0xCD000000, req);
-    mmio_write32(0xCD000004, 0x11);  // X1 send + IRQ enable
+    mmio_write32(0xCD000004, 0x31);  // X1 + IY1 + IY2
     uint32_t ctrl = mmio_read32(0xCD000004);
-    assert((ctrl & 0x0A) == 0x0A);   // Y1 ack + Y2 reply
+    assert((ctrl & 0x06) == 0x06);   // Y2 ack + Y1 reply
     uint32_t result = 0;
     assert(s.memory()->ld32(req + 4, result));
-    mmio_write32(0xCD000004, 0x14);  // X2 reply-ack + IRQEN
+    mmio_write32(0xCD000004, 0x36);  // W1C Y1/Y2 + IY
     return (int32_t)result;
   };
   auto put_req = [&](uint32_t req, uint32_t cmd, uint32_t fd,
@@ -135,12 +135,13 @@ int main() {
   put_req(REQ, 1, 0, STR, 0, 0, 0);
   int32_t di_fd = ipc(REQ);
   assert(di_fd > 0);
-  // DVDLowRead ioctl: in {fst_blob_off>>2, 64}, out BUF.
-  s.memory()->st32(BUF, WN_DISC_FST_BLOB_OFFSET >> 2);
+  // DVDLowRead ioctl: in {0x71000000, 64, fst_blob_off>>2}.
+  s.memory()->st32(BUF, 0x71000000u);
   s.memory()->st32(BUF + 4, 64);
-  put_req(REQ, 6, (uint32_t)di_fd, 0x71, BUF, 8, BUF + 0x100);
+  s.memory()->st32(BUF + 8, WN_DISC_FST_BLOB_OFFSET >> 2);
+  put_req(REQ, 6, (uint32_t)di_fd, 0x71, BUF, 12, BUF + 0x100);
   s.memory()->st32(REQ + 28, 64);
-  assert(ipc(REQ) == 0);
+  assert(ipc(REQ) == 1);  // DI success = 1
   assert(s.stats().di_reads >= 1);
   assert(s.stats().ipc_requests >= 2 && s.stats().ios_opens >= 1);
   // Save write via ISFS open/write/close, read back, readdir.

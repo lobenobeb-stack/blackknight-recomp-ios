@@ -129,9 +129,9 @@ int main() {
   };
   auto ipc = [&]() {
     mmio_write32(0xCD000000, REQ);
-    mmio_write32(0xCD000004, 0x11);  // X1 send + IRQ enable
+    mmio_write32(0xCD000004, 0x31);  // X1 + IY1 + IY2
     uint32_t r = 0; s.memory()->ld32(REQ + 4, r);
-    mmio_write32(0xCD000004, 0x14);  // X2 reply-ack
+    mmio_write32(0xCD000004, 0x36);  // W1C Y1/Y2 + IY
     return (int32_t)r;
   };
   put_str(STR, "/dev/di");
