@@ -1,7 +1,6 @@
 import SwiftUI
 
-// BlackKnightRecomp iOS shell: Gabe's medieval crimson/gold horizontal
-// launcher (Home/Display/Graphics/Controls/Settings) over the recomp
+// BlackKnightRecomp iOS shell: medieval launcher (rail: Home/Display/Controls/Settings) over the recomp
 // runtime. Play opens the real game present surface (guest EFB/XFB
 // via Metal, blank medieval panel when boot is blocked -- no demo
 // geometry) + touchscreen overlay. Private GameData /

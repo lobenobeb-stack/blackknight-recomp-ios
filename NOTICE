@@ -25,3 +25,11 @@ studied for milestone 36 (Game Mode, pacing, pause, thermal,
 audio interruption, diagnostics overlay). Patterns only; no
 DolphiniOS code is included in this tree. Dolphin/DolphiniOS are
 GPL-2.0-or-later; credit to the Dolphin and DolphiniOS teams.
+
+Milestone 43 boot handoff patterns were adapted from the public
+WiiBrew memory-map documentation and the boot models of
+BlackKnightRecomp (GPL-2.0-only, yunophilia), Dolphin and
+DolphiniOS (GPL-2.0-or-later); see docs/BOOT_SOURCES.md. Patterns
+and documented hardware values only -- no code copied from those
+projects in this milestone. Credit to yunophilia, the Dolphin and
+DolphiniOS teams, and WiiBrew contributors.

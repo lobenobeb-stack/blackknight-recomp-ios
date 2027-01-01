@@ -49,7 +49,8 @@ int main() {
   assert(s.disc_open() && s.stats().disc_files == 1);
   assert(s.stats().fst_bytes > 0);
   uint32_t v = 0;
-  assert(s.memory()->ld32(0x80000038, v) && v == 0x81600000u);  // FST addr
+  assert(s.memory()->ld32(0x80000038, v) && v > 0x81600000u &&
+         v < 0x817F0000u);  // FST high in MEM1 (m43)
   assert(s.memory()->ld32(0x80000000, v) && v == 0x52454E45u);  // "RENE"
   // DI DVDLowRead via MMIO regs: FST blob offset -> guest DMA.
   mmio_write32(0xCC006008, 0x71000000u);            // cmd 0x71

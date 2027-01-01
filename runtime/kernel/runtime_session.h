@@ -159,7 +159,10 @@ class RuntimeSession {
     };
     hollywood_.on_di_id = [this](uint32_t dst, uint32_t len) {
       if (!memory_ || len < 8) return false;
-      bool ok = memory_->write_bytes(dst, "RENE8P01", 8);
+      // Disc header bytes: game+maker, disc number 0, revision 0
+      // (not ASCII "01" -- WiiBrew memory map, docs/BOOT_SOURCES.md).
+      static const uint8_t kDiscId[8] = {'R','E','N','E','8','P',0,0};
+      bool ok = memory_->write_bytes(dst, kDiscId, 8);
       if (ok && len > 8) {
         std::vector<uint8_t> zero(len - 8, 0);
         ok = memory_->write_bytes(dst + 8, zero.data(), zero.size());
@@ -546,37 +549,77 @@ class RuntimeSession {
   }
   void InstallBootInfo() {
     if (!memory_) return;
-    // Disc id + maker at 0x80000000, arena/FST words (GC/Wii low mem).
-    memory_->write_bytes(0x80000000u, "RENE8P01", 8);
-    // m37 low-memory words the SDK reads at OSInit: MEM1/MEM2 size
-    // and bus/core clocks. Zero clocks make OSGetTime conversions
-    // and DVD timeouts divide by zero / expire instantly.
-    memory_->st32(0x80000024u, 0x4000000u);   // MEM2 size 64MiB
+    // Boot handoff words, adapted from the public WiiBrew memory
+    // map + Dolphin/BlackKnightRecomp boot patterns (GPL, credited
+    // in NOTICE + docs/BOOT_SOURCES.md; no code copied, no
+    // emulator, no ISO importer -- private GameData is injected
+    // locally and Play starts the recompiled entry directly).
+    // m43 fixes vs m34/m37: disc number/revision are binary 0/0
+    // (were ASCII "01"), 0x24 is the apploader version (was MEM2
+    // size written over it), Wii magic/boot code/IOS words were
+    // missing, and the arena started above the FST (tiny heap).
+    static const uint8_t kDiscId[8] = {'R','E','N','E','8','P',0,0};
+    memory_->write_bytes(0x80000000u, kDiscId, 8);
+    memory_->st32(0x80000018u, 0x5D1C9EA3u);  // Wii disc magic
+    memory_->st32(0x8000001Cu, 0u);           // no GameCube magic
+    memory_->st32(0x80000020u, 0x0D15EA5Eu);  // standard boot code
+    memory_->st32(0x80000024u, 1u);           // apploader version
     memory_->st32(0x80000028u, 0x1800000u);   // MEM1 size 24MiB
+    memory_->st32(0x8000002Cu, 0x23u);        // production board
+    memory_->st32(0x800000CCu, 0u);           // video mode NTSC (USA)
     memory_->st32(0x800000F0u, 0x1800000u);   // simulated MEM1 size
+    memory_->st32(0x800000F4u, 0u);           // BI2 pointer (none)
     memory_->st32(0x800000F8u, 243000000u);   // __OSBusClock
     memory_->st32(0x800000FCu, 729000000u);   // __OSCoreClock
+    // IOS/global words the SDK reads during OSInit/IOS startup.
+    memory_->st32(0x80003100u, 0x1800000u);   // physical MEM1
+    memory_->st32(0x80003104u, 0x1800000u);   // simulated MEM1
+    memory_->st32(0x80003118u, 0x4000000u);   // physical MEM2 64MiB
+    memory_->st32(0x8000311Cu, 0x4000000u);   // simulated MEM2
+    memory_->st32(0x80003130u, 0x933E0000u);  // IOS heap start
+    memory_->st32(0x80003134u, 0x93400000u);  // IOS heap end
+    memory_->st32(0x80003138u, 0x11u);        // Hollywood version
+    // IOS53 (this game's IOS branch), latest v5663 = 0x161F;
+    // expected/minimum v4113 = 0x1011 (WiiBrew IOS history).
+    memory_->st32(0x80003140u, 0x0035161Fu);  // current IOS53
+    memory_->st32(0x8000315Cu, 0xDEAD0113u);  // boot_ppc + boot prog
+    memory_->st32(0x80003160u, 0u);           // init semaphore clear
+    memory_->st32(0x80003164u, 0u);           // not MIOS/GC mode
+    memory_->write_bytes(0x80003180u, "RENE", 4);  // game id match
+    memory_->st32(0x80003184u, 0x80000000u);  // game id address
+    memory_->st32(0x80003188u, 0x00351011u);  // expected IOS53 v4113
+    memory_->st32(0x8000318Cu, 0u);           // disc launch, not NAND
+    memory_->st32(0x80003190u, 0u);           // return code
+    memory_->st32(0x80003194u, 0u);           // data partition type
     uint32_t fst_addr = 0, fst_size = 0;
     if (disc_open_) {
       size_t sz = 0; const uint8_t* fst = wn_disc_fs_fst(&disc_, &sz, nullptr);
-      // FST high in MEM1 below the guest stack, but never over DOL
-      // sections/BSS (m37: fixed 0x81600000 could overwrite game
-      // data if the DOL extends that high).
-      uint32_t place = 0x81600000u;
-      if (dol_max_end_ >= place)
+      // Apploader pattern: FST sits high in MEM1, arena ends where
+      // the FST starts. Keep 64KiB below the guest stack top
+      // (0x817FFF00) and never overwrite DOL sections/BSS.
+      const uint32_t kFstTop = 0x817F0000u;
+      uint32_t aligned = (uint32_t)((sz + 31) & ~size_t(31));
+      uint32_t place = (sz && aligned < kFstTop)
+          ? kFstTop - aligned : 0x81600000u;
+      if (place < dol_max_end_) {
         place = (dol_max_end_ + 31u) & ~31u;
-      if (fst && sz && sz < 0x100000 && place + sz < 0x817F0000u &&
+        if (place < 0x81600000u) place = 0x81600000u;
+      }
+      if (fst && sz && sz < 0x100000 && place + sz <= 0x817F0000u &&
           memory_->write_bytes(place, fst, sz)) {
         fst_addr = place; fst_size = (uint32_t)sz;
         stats_.fst_bytes = sz;
       }
     }
-    memory_->st32(0x80000030u, fst_addr ? fst_addr + ((fst_size + 31) & ~31u)
-                                        : 0x80004000u);  // arena lo
-    memory_->st32(0x80000034u, 0x817F0000u);             // arena hi
-    memory_->st32(0x80000038u, fst_addr);                // FST addr
-    memory_->st32(0x8000003Cu, fst_size);                // FST size
-    memory_->st32(0x80000040u, fst_size);                // FST max size
+    uint32_t arena_lo = dol_max_end_ > 0x80004000u
+        ? (dol_max_end_ + 31u) & ~31u : 0x80004000u;
+    uint32_t arena_hi = fst_addr ? fst_addr : 0x817F0000u;
+    if (arena_lo > arena_hi) arena_lo = arena_hi;
+    memory_->st32(0x80000030u, arena_lo);     // arena lo (past DOL)
+    memory_->st32(0x80000034u, arena_hi);     // arena hi (below FST)
+    memory_->st32(0x80000038u, fst_addr);     // FST addr
+    memory_->st32(0x8000003Cu, fst_size);     // FST max size
+    memory_->st32(0x80000040u, fst_size);     // FST size
   }
   void AiPcmFromGuest(uint32_t addr, uint32_t len) {
     if (!memory_ || len > 1024 * 1024) return;

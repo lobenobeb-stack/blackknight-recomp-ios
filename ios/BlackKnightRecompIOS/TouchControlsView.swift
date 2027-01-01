@@ -94,7 +94,7 @@ struct TouchControlsView: View {
                 .shadow(color: .black.opacity(0.55), radius: 6, y: 3)
                 .offset(stickOffset)
             Image(systemName: "shield.fill")
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
                 .foregroundColor(crimsonGlass)
                 .offset(stickOffset)
         }
@@ -171,7 +171,6 @@ struct TouchControlsView: View {
         let isPressed = pressed.contains(label)
         return Text(label == "PLUS" ? "+ START" : label == "MINUS" ? "−" : label)
             .font(MedievalFont.touchShoulder)
-            .tracking(0.6)
             .foregroundColor(isPressed ? .black : paleGold)
             .padding(.vertical, 10)
             .padding(.horizontal, 22)

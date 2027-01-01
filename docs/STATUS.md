@@ -1,4 +1,4 @@
-# Status — 2027-01-01 (milestone 41: medieval typography, premium controls, boot audit)
+# Status — 2027-01-01 (milestone 43: clean type + boot handoff)
 
 Honest status: **NOT playable yet, no first-level proof. Gabe
 reports launcher + title/menu booting, first level no; Codemagic
@@ -8,6 +8,44 @@ functions + adapter, then inject + SideStore, remains the boot
 gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 
 ## Done
+- Milestone 43 (font change + boot sources; Gabe: keep launcher,
+  font looks AI, research/steal sources make boot good): launcher
+  layout/settings unchanged, typography is now clean native SF Pro
+  Rounded semibold/bold everywhere -- serif deleted, every
+  .tracking()/letterspacing removed (hero, eyebrows, panel titles,
+  touch shoulders), sentence-case eyebrow/panel titles, segmented
+  picker in rounded semibold, FPS counter rounded monospaced-digit.
+  Static guards ban serif/tracking returning. Preview:
+  blackknight-launcher-m43-preview.png. Boot: legal GPL adaptation
+  only (docs/BOOT_SOURCES.md -- BlackKnightRecomp GPL-2.0-only,
+  Dolphin/DolphiniOS GPL-2.0-or-later, WiiBrew memory map; credit
+  in NOTICE, no code copied, no emulator/ISO importer/JIT).
+  InstallBootInfo/DI disc-id fixed: binary disc number/revision
+  (was ASCII "01"), Wii magic + boot code + apploader version
+  (MEM2 size was written over 0x80000024), MEM/IOS heap/IOS53
+  current+expected/game-id words, FST high in MEM1 with arena
+  below it past the DOL (arena previously started above the FST,
+  a heap sliver). New test_milestone43; tests ctest 40/40,
+  static_check ok (m43), test_tools ok. Boot gate unchanged:
+  placeholder public IPA cannot boot; private Mac generated link
+  + injection + SideStore first-level proof still required.
+- Milestone 42 (launcher redesign; Gabe: looks trash and AI):
+  poster layout deleted -- no giant gold disc duplicating the art,
+  no header bar, no letterspaced serif on every label, no grey
+  segmented controls. New premium native-port layout: slim icon
+  rail (Home/Display/Controls/Settings, gold active marker),
+  supplied artwork behind a left-to-right scrim (recognisable on
+  the right, near-black under the type; heavier scrim on settings
+  pages), serif reserved for "The Black Knight" hero + page
+  headings, one crimson Play button, preset/resolution/FPS summary
+  chips, grouped settings cards with hairline row dividers, chip
+  selectors, preset cards with plain descriptions, quiet blocked
+  card. All settings/presets/wiring unchanged (same AppStorage
+  keys, configurePlay path); static_check m42 guards ban the
+  disc/poster look returning. Preview:
+  blackknight-launcher-m42-preview.png. Tests ctest 39/39,
+  static_check ok (m42), test_tools ok. Swift compile CI-gated;
+  boot gate unchanged (placeholder CI IPA, private Mac build).
 - Milestone 41 (font fix + premium controls + boot audit):
   MedievalTypography.swift one type scale -- system-serif
   (New York) heavy display/headings with tracking, clean sans

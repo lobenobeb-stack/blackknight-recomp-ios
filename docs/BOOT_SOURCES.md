@@ -1,0 +1,65 @@
+# Boot sources — legal GPL adaptation (milestone 43)
+
+Gabe asked to "steal sources" to make boot good. We do it legally:
+public GPL sources/documentation are studied, patterns are adapted
+in our own code, credit + license stay intact, and no closed code,
+game data, or generated code is copied into this tree. This is a
+standalone native port — **no emulator, no ISO importer, no JIT**.
+Private GameData/artwork/generated code are injected/linked locally
+only and never committed or uploaded to public CI.
+
+## Sources studied
+
+- **BlackKnightRecomp by yunophilia** (GPL-2.0-only) —
+  https://github.com/yunophilia/BlackKnightRecomp/releases
+  Static recompilation model: main.dol -> generated C++ functions +
+  runtime; the game's own Revolution OS runs recompiled with guest
+  threads as host fibers; hardware/IOS modelled on Dolphin;
+  `/dev/di` served from installed disc files, `/dev/fs` NAND saves,
+  `/dev/es`, `/dev/stm`. Adapted pattern: our dispatch + adapter +
+  private generated link, fiber OS contexts, IOS HLE device set.
+  Rejected for iOS: disc-image installer/file dialog (ISO importer),
+  D3D11/XAudio2/XInput platform layer, mods/texture packs.
+- **Dolphin** (GPL-2.0-or-later) — https://github.com/dolphin-emu/dolphin
+  Boot orchestration pattern: validate -> memory map -> load DOL ->
+  install boot-info/FST -> IOS HLE -> run; GX FIFO -> EFB -> XFB
+  present; AX/AI audio HLE. Adapted as behaviour/patterns only.
+  Rejected: emulator core, JIT/Cached Interpreter, software list,
+  NAND/disc import, save states.
+- **DolphiniOS by OatmealDome** (GPL-2.0-or-later) —
+  https://github.com/OatmealDome/dolphin-ios/releases
+  iOS shell patterns only (Game Mode, pacing, pause/resume, thermal
+  caps, audio interruption restart, Metal present). Rejected: JIT
+  enablers (AOT recompilation needs none), ISO/NAND import.
+- **WiiBrew memory map** (documentation) —
+  http://wiibrew.org/w/index.php?title=Memory_map&direction=prev&oldid=105366
+  Low-memory boot handoff: disc header bytes, Wii magic, boot code,
+  apploader version, MEM1/MEM2 sizes, arena/FST words, bus/core
+  clocks, IOS heap/version/game-id words. IOS53 branch + version
+  numbers from WiiBrew IOS history (v4113 minimum, v5663 latest).
+
+## What m43 changed from that research
+
+`RuntimeSession::InstallBootInfo` + DI disc-id now install the real
+handoff instead of approximations that could stall OSInit/IOS:
+
+- Disc header `RENE8P` + disc number 0 + revision 0 (binary; was
+  ASCII `"01"`, i.e. disc 48 / revision 49).
+- Wii disc magic `0x5D1C9EA3`, no GameCube magic, standard boot
+  code `0x0D15EA5E`, apploader version 1 at `0x80000024` (MEM2 size
+  was written over that word), production board, NTSC video mode.
+- Physical/simulated MEM1+MEM2, IOS heap range, Hollywood version,
+  current IOS53 v5663 / expected IOS53 v4113, init semaphore clear,
+  game-id match word + address, disc (not NAND) launch words.
+- FST placed high in MEM1 like the apploader, arena ends where the
+  FST starts and begins past the DOL — previously the arena began
+  above the FST, leaving only a sliver of heap.
+
+## Honest boot gate (unchanged)
+
+Public Codemagic/Actions IPA links the empty placeholder dispatch,
+so injecting GameData alone cannot boot gameplay. Actual boot needs
+the private Mac build (`tools/private_build_mac.sh`) linking Gabe's
+28,819 generated functions + adapter on a Mac he controls, then
+injection + SideStore + title/menu/first-level proof on iPhone.
+Generated code must never go to GitHub/Codemagic/cloud Macs.

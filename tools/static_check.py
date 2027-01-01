@@ -382,15 +382,24 @@ chk("present_filter" in renderer,
     "present filter must reach Metal sampler")
 chk((root / "docs/PERFORMANCE.md").exists(),
     "docs/PERFORMANCE.md missing")
-# m41: medieval typography + premium controls + boot audit.
-# One type scale (serif display/headings, clean body, footnote
-# floor), segmented-picker styling, no ad-hoc tiny fonts back.
+# m41 typography/controls/boot audit, m43 type change (Gabe: keep
+# the launcher, font looks AI): one clean SF Pro Rounded scale,
+# semibold headings/labels, footnote floor, segmented-picker
+# styling, no serif and no letterspacing anywhere, no ad-hoc tiny
+# fonts back.
 typo = (root / "ios/BlackKnightRecompIOS/MedievalTypography.swift").read_text()
-for needle in ("enum MedievalFont", "design: .serif",
-               "design: .rounded", "applyMedievalSegmentedStyle",
+for needle in ("enum MedievalFont", "design: .rounded",
+               ".weight(.semibold)", ".weight(.bold)",
+               "applyMedievalSegmentedStyle",
                "UISegmentedControl.appearance",
-               "selectedSegmentTintColor"):
+               "selectedSegmentTintColor", "withDesign(.rounded)"):
     chk(needle in typo, f"MedievalTypography missing {needle}")
+chk("design: .serif" not in typo and "design: .default" not in typo
+    and "design: .monospaced" not in typo,
+    "m43: typography must be SF Pro Rounded only, no serif/default")
+chk(".tracking(" not in launcher and ".tracking(" not in touch
+    and "Tracking" not in typo,
+    "m43: no letterspacing/tracking in launcher or touch controls")
 chk("applyMedievalSegmentedStyle()" in
     (root / "ios/BlackKnightRecompIOS/App.swift").read_text(),
     "App must apply medieval segmented style at launch")
@@ -401,7 +410,7 @@ for banned in (".caption2", ".font(.headline", ".font(.footnote",
 for needle in ("MedievalFont.display", "MedievalFont.title",
                "MedievalFont.heading", "MedievalFont.button",
                "MedievalFont.body", "MedievalFont.caption",
-               "MedievalFont.counter", "titleTracking"):
+               "MedievalFont.counter"):
     chk(needle in launcher, f"launcher typography missing {needle}")
 for needle in ("MedievalFont.touchFace", "MedievalFont.touchShoulder",
                "crimsonGlass", "shield.fill", "scaleEffect(isPressed"):
@@ -420,4 +429,28 @@ chk("p.session->Shutdown()" in bridge_mm.split("attachLayer")[1]
     "attachLayer must tear down blocked session before rebuild")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
-print("static_check ok (m41)")
+# m42 redesign (Gabe: launcher looks trash and AI): slim rail, art
+# behind a scrim, one Play button, grouped rows + chips. The poster
+# look must not come back: no disc, no header bar, no segmented
+# control, no serif, no letterspacing (m43).
+for needle in ("private var rail", "presetCard", "presetSummary",
+               "MedievalFont.eyebrow", "pageHeader", "hairline"):
+    chk(needle in launcher, f"m42 launcher missing {needle}")
+for banned in ("Wii-channel", "▶  PLAY", "pickerStyle(.segmented)",
+               "Circle()\n                        .fill(LinearGradient"):
+    chk(banned not in launcher, f"m42 poster/disc look back: {banned}")
+chk("design: .rounded" in typo and "static let eyebrow" in typo
+    and "design: .serif" not in typo,
+    "typography must keep rounded title + eyebrow, no serif (m43)")
+# m43 boot handoff (docs/BOOT_SOURCES.md): real disc-id bytes,
+# Wii magic/boot code/apploader version, IOS53 words, FST high
+# with arena below it. The old ASCII disc id / MEM2-over-version
+# / arena-above-FST approximations must not come back.
+sess = (root / "runtime/kernel/runtime_session.h").read_text()
+for needle in ("0x5D1C9EA3", "0x0D15EA5E", "0x0035161F",
+               "0x00351011", "0x933E0000", "kDiscId"):
+    chk(needle in sess, f"m43 boot handoff missing {needle}")
+chk("RENE8P01" not in sess, "ASCII disc id back in boot handoff")
+chk((root / "docs/BOOT_SOURCES.md").exists(),
+    "docs/BOOT_SOURCES.md missing")
+print("static_check ok (m43)")
