@@ -25,6 +25,20 @@ for swift in (root / "ios/BlackKnightRecompIOS").glob("*.swift"):
     chk(text.count("{") == text.count("}"), f"{swift.name}: brace imbalance")
 with open(root / "ios/BlackKnightRecompIOS/Info.plist", "rb") as f:
     plist = plistlib.load(f)
+# XcodeGen `info:` regenerates Info.plist and strips CFBundleIcons;
+# the checked-in plist must be used verbatim via INFOPLIST_FILE.
+chk("INFOPLIST_FILE: BlackKnightRecompIOS/Info.plist" in yml,
+    "project.yml must set INFOPLIST_FILE to checked-in Info.plist")
+chk('GENERATE_INFOPLIST_FILE: "NO"' in yml,
+    "project.yml must disable generated Info.plist (strips CFBundleIcons)")
+chk(not re.search(r"^    info:", yml, re.M),
+    "project.yml XcodeGen info: block regenerates/strips Info.plist keys")
+chk("ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" in yml,
+    "project.yml must compile medieval AppIcon catalog")
+_primary = (plist.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}))
+chk(_primary.get("CFBundleIconFiles") == ["AppIcon60x60"]
+    and _primary.get("CFBundleIconName") == "AppIcon",
+    "Info.plist CFBundlePrimaryIcon must point at medieval AppIcon60x60/AppIcon")
 chk(bool(plist.get("CFBundleIdentifier") or plist.get("CFBundleName")),
     "Info.plist missing bundle keys")
 gen = (root / "generated_placeholder/generated_dispatch.cpp").read_text()
@@ -175,7 +189,8 @@ for ci, text in ci_texts.items():
                    "fiber_arm64.S", "xcodegen generate", "xcodebuild",
                    "CODE_SIGNING_ALLOWED=NO", "grep -q arm64",
                    "AppIcon60x60@2x.png", "AppIcon60x60@3x.png",
-                   "Assets.car", "CFBundleIcons", "BLACK KNIGHT",
+                   "Assets.car", "CFBundleIcons.CFBundlePrimaryIcon",
+                   "AppIcon60x60", "BLACK KNIGHT",
                    "Standalone native",
                    "zip -qry BlackKnightRecompIOS-unsigned.ipa",
                    "BlackKnightRecompIOS-unsigned.ipa"):
