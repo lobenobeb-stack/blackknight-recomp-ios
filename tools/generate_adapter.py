@@ -353,12 +353,11 @@ def main():
            if funcs[pc][1] == "ctx_base" and funcs[pc][2] == "PPCContext"]
     if raw:
         # ppc_call_indirect registry (runtime/cpu/upstream_hooks.cpp).
-        # Declared here so the adapter needs no extra header; the
-        # signature matches bkr::RegisterPpcFunc(uint32_t, PPCFunc).
-        lines += ["namespace bkr {",
-                  "bool RegisterPpcFunc(uint32_t, "
-                  "void (*)(PPCContext&, uint8_t*));",
-                  "}  // namespace bkr"]
+        # m59: plain C boundary only. The C++ mangled name could not
+        # be exported reliably from the iOS executable (LTO
+        # internalization + asm-label mismatch on Mach-O), so the
+        # adapter calls bkr_register_ppc_func like every other hook.
+        lines += ['extern "C" bool bkr_register_ppc_func(uint32_t, void*);']
     lines += ["namespace bkr {", "namespace {"]
     for pc in sorted(funcs):
         name, kind, _, qual = funcs[pc]
@@ -374,7 +373,7 @@ def main():
     for pc in raw:
         name, _, _, qual = funcs[pc]
         target = f"::ppc::{name}" if qual else f"::{name}"
-        lines.append(f"  RegisterPpcFunc(0x{pc:08x}u, &{target});")
+        lines.append(f"  bkr_register_ppc_func(0x{pc:08x}u, (void*)&{target});")
     lines += [
         "}",
         "}  // namespace",

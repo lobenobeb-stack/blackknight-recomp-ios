@@ -877,44 +877,19 @@ OVR(KPADReadCore, 0x80574558) {
 // anchor below): the freestanding adapter in the generated dylib
 // registers thunks and reads the guest base through these, so no
 // libc++ type (DispatchTable/unordered_map) crosses dlopen.
-// m57: Xcode LTO internalized the C++ definitions of
-// bkr::GuestBaseSlot/RegisterPpcFunc even with LLVM_LTO=NO,
-// -fno-lto and exported_symbols_list (Codemagic builds 14-17:
-// undefined initial-undefines, -object_path_lto still present).
-// Define the exact mangled symbols the private generated dylib
-// references as extern "C" asm-labelled functions instead; the
-// C++ names above are inline wrappers over these cores.
+// m57-m59: Xcode LTO internalized the C++ definitions of
+// bkr::GuestBaseSlot/RegisterPpcFunc and asm-labelled mangled
+// symbols did not resolve on Mach-O. The dylib boundary is now
+// plain C only (bkr_guest_base_slot / bkr_register_ppc_func);
+// C++ names are inline wrappers over these cores. The private
+// adapter + dylib must be regenerated/rebuilt for m59.
 namespace {
 uint8_t* g_guest_base_slot = nullptr;
 }  // namespace
 extern "C" __attribute__((visibility("default"), used))
 uint8_t** bkr_guest_base_slot() { return &g_guest_base_slot; }
-// Mach-O prefixes C symbols with "_", so the asm label there
-// omits it; ELF needs it verbatim (m58, Codemagic test_tools
-// undefined RegisterPpcFunc proof).
-#if defined(__APPLE__)
-#define BKR_ASM_GUEST_BASE_SLOT "ZN3bkr13GuestBaseSlotEv"
-#define BKR_ASM_REGISTER_PPC_FUNC \
-  "ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE"
-#else
-#define BKR_ASM_GUEST_BASE_SLOT "_ZN3bkr13GuestBaseSlotEv"
-#define BKR_ASM_REGISTER_PPC_FUNC \
-  "_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE"
-#endif
-extern "C" __attribute__((visibility("default"), used))
-uint8_t** bkr_guest_base_slot_mangled()
-    __asm__(BKR_ASM_GUEST_BASE_SLOT);
-extern "C" __attribute__((visibility("default"), used))
-uint8_t** bkr_guest_base_slot_mangled() { return &g_guest_base_slot; }
 extern "C" __attribute__((visibility("default"), used))
 bool bkr_register_ppc_func(uint32_t pc, void* fn) {
-  return bkr::RegisterPpcFuncCore(pc, (PPCFunc)fn);
-}
-extern "C" __attribute__((visibility("default"), used))
-bool bkr_register_ppc_func_mangled(uint32_t pc, void* fn)
-    __asm__(BKR_ASM_REGISTER_PPC_FUNC);
-extern "C" __attribute__((visibility("default"), used))
-bool bkr_register_ppc_func_mangled(uint32_t pc, void* fn) {
   return bkr::RegisterPpcFuncCore(pc, (PPCFunc)fn);
 }
 extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_register(void* table, uint32_t pc,

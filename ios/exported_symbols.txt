@@ -62,7 +62,5 @@ _ovr_WPADSetConnectCallback
 _ovr_WPADSetDataFormat
 _ovr_WPADSetExtensionCallback
 _ovr_WPADSetSamplingCallback
-_ZN3bkr13GuestBaseSlotEv
-_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE
 _bkr_guest_base_slot
 _bkr_register_ppc_func
