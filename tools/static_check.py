@@ -535,3 +535,11 @@ chk("bkr_dispatch_register" in
     (root / "runtime/cpu/upstream_hooks.cpp").read_text(),
     "m46 dispatch-register C boundary missing")
 print("static_check ok (m46)")
+# m47: anchor must keep every generated-code hook (phone dlopen
+# failed on _bkr_ppc_mem_fault dead-stripped) + injector ignores
+# the local dylib-build object cache.
+hooks = (root / "runtime/cpu/upstream_hooks.cpp").read_text()
+for needle in ("bkr_ppc_mem_fault", "ppc_call_indirect", "mmio_read32",
+               "ppc_mtspr", "g_ppcIrqPending", 'used, visibility'):
+    chk(hooks.count(needle) >= 2, f"m47 anchor missing {needle}")
+chk("generated/dylib-build/" in inj, "m47 injector cache ignore missing")

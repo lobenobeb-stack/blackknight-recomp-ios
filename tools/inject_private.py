@@ -199,6 +199,8 @@ def main():
                     rel = "Artwork/icon.jpg"
                 # m45: locally cross-compiled private generated
                 # dylib -> Frameworks/ (dlopen route, no upload).
+                if low.startswith("generated/dylib-build/"):
+                    continue  # local object cache, never injected
                 if low == "generated/blackknightgenerated.dylib":
                     rel = "Frameworks/BlackKnightGenerated.dylib"
                 elif rel.startswith("Generated/"):

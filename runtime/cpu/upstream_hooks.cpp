@@ -886,9 +886,44 @@ extern "C" bool bkr_dispatch_register(void* table, uint32_t pc,
   return ((bkr::DispatchTable*)table)->Register(
       pc, (bkr::GuestFn)fn);
 }
-extern "C" void* const bkr_ovr_anchor[] = {
+extern "C" __attribute__((used, visibility("default")))
+void* const bkr_ovr_anchor[] = {
     (void*)&bkr_dispatch_register,
     (void*)&bkr::GuestBaseSlot,
+    // m47: every hook/global generated code references. The first
+    // on-phone dlopen failed with _bkr_ppc_mem_fault not found:
+    // -export_dynamic only exports symbols the linker kept, and
+    // unreferenced hooks were dead-stripped. Anchor them all.
+    (void*)&bkr_ppc_mem_fault,
+    (void*)&ppc_lookup,
+    (void*)&ppc_call_indirect,
+    (void*)&ppc_check_irq,
+    (void*)&mmio_read8,
+    (void*)&mmio_read16,
+    (void*)&mmio_read32,
+    (void*)&mmio_write8,
+    (void*)&mmio_write16,
+    (void*)&mmio_write32,
+    (void*)&ppc_mftb,
+    (void*)&ppc_mfspr,
+    (void*)&ppc_mtspr,
+    (void*)&ppc_mtmsr,
+    (void*)&ppc_sc,
+    (void*)&ppc_rfi,
+    (void*)&ppc_trap,
+    (void*)&ppc_illegal,
+    (void*)&ppc_lswi,
+    (void*)&ppc_stswi,
+    (void*)&ppc_lswx,
+    (void*)&ppc_stswx,
+    (void*)&ppc_fres,
+    (void*)&ppc_frsqrte,
+    (void*)&g_ppcIrqPending,
+    (void*)g_tasProbe,
+    (void*)&g_cfgFrameRate,
+#ifdef BKR_CALL_COUNTS
+    (void*)g_callCounts,
+#endif
     (void*)&ovr_OSSaveContext,
     (void*)&ovr_OSLoadContext,
     (void*)&ovr_OSInitContext,
