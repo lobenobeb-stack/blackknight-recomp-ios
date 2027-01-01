@@ -1,10 +1,48 @@
-# Status — 2026-12-31 (milestones 19-21: FIFO per-set texcoord decode, generated-code privacy + local injection tool, CI static checks, no ISO importer)
+# Status — 2026-12-31 (milestones 22-24: generated-module linking contract, upstream platform/session seams, manifest + private-build tooling, no ISO importer)
 
 Honest status: **NOT playable. No first-level proof. No iPhone proof.**
 This build is the launcher shell + runtime skeleton; Play shows the
 Metal spike and touchscreen test, and says so on screen.
 
 ## Done
+- Milestones 22-24 (this run; Gabe generated code locally on Windows
+  2026-12-31: upstream 497c652, 28819 functions, 277 files, private,
+  never uploaded/pulled here; still NOT playable):
+  m22 generated dispatch linking contract: runtime/cpu/generated_link.h
+  GeneratedModule {game_id, entry_pc, function_count, placeholder,
+  register_all} + GeneratedModuleInfo() defined by placeholder TU in
+  public CI / private generated_adapter.cpp in private builds (only TU
+  knowing generated signatures, thunks to CpuContext&); DispatchTable
+  Register now reports duplicates (first wins, counted), Contains();
+  ValidateLinkedModule cross-checks module vs manifest vs table
+  (region/entry/count/duplicates hard-refuse). CMake BKR_GENERATED_DIR
+  globs private generated TUs in place of placeholder (synthetic
+  adapter build verified linking here, no game code).
+  m23 iOS platform layer seams compatible with upstream split
+  (docs/UPSTREAM_MAP.md, concepts/credit, no upstream code copied):
+  runtime/platform/upstream_platform.h PlatformServices
+  (Metal video/AVAudio audio/touch+controller input/clock/paths) +
+  ValidatePlatformServices + counting/scripted host stubs;
+  runtime/kernel/runtime_session.h orchestrates boot gate -> entry,
+  per-frame input poll/WPAD pack/callback pump, HLE-then-generated
+  stepping with budget + uncovered-PC counted stop, AX->AI DMA 4kHz
+  cadence rational accumulator -> 48k platform audio, VI-paced
+  present (30 original / native60), FIFO submit passthrough.
+  m24 manifest + private-build tooling: tools/make_manifest.py hashes
+  main.dol + generated TU set (path+size+content), counts functions
+  from functions.json or explicit count (must agree), reads DOL entry
+  at header 0xE0, refuses overwrite/wrong region/implausible entry,
+  prints counts/hash prefixes only; tools/prepare_private_build.py
+  validates manifest + adapter presence and writes gitignored
+  ios/project.private.yml swapping placeholder for generated dir;
+  docs/PRIVATE_BUILD.md exact local steps. .gitignore covers
+  project.private.yml/manifest.json; static_check enforces.
+  Bridge status milestone 24 + self-test covers link/platform seams.
+  Tests: fresh Release ctest 28/28 (milestones 1-20,22-24, test_tools
+  incl. synthetic manifest/private-spec, static_check); headers
+  standalone; YAML/plist parse. Swift/Metal/ObjC++ macOS compile
+  still CI-gated/unproven. Milestones 13-24: 13-21 pushed by Gabe
+  (72df48c, repo now public by his choice); 22-24 local only.
 - Milestones 19-21 (this run, toward first level, still NOT playable):
   m19 FIFO per-set texcoords end-to-end: Gabe gx_fifo parse_vertex
   now surfaces tex0-7 (uvs[8][2], has_uv_mask, tex_matrix_index[8]
@@ -228,15 +266,18 @@ Metal spike and touchscreen test, and says so on screen.
 - Upstream re-check: HEAD still 497c6526 (2026-11-16), dormant.
 
 ## Not done / remaining gates
-1. First successful CI run: milestone 12 was pushed to the private
-   repo 2026-12-31, but GitHub macOS runner is billing-blocked;
-   Codemagic free route vs public repo decision pending with Gabe.
-   macOS compile of Swift/Metal/ObjC++ is unproven until then.
-   Milestones 13-21 are local only, not yet pushed.
+1. First successful CI run: Gabe made the code repo public
+   2026-12-31 (clean code only) and pushed milestones 13-21
+   (72df48c); Codemagic/GitHub Actions Mac build + unsigned IPA +
+   SideStore test still pending. macOS compile of Swift/Metal/
+   ObjC++ unproven until then. Milestones 22-24 local only.
 2. SideStore install + on-phone launcher/spike/self-test verification.
-3. Generated-code privacy: route implemented m20 (local generation +
-   manifest + local injection, nothing uploaded); remaining is Gabe
-   running the recompiler on his PC and a private build linking it.
+3. Generated code: Gabe ran upstream recompiler locally 2026-12-31
+   (28819 functions, 277 files, private). Remaining: private adapter
+   TU matching upstream generated signatures (verify against his
+   local generated tree, do not guess), make_manifest.py run,
+   private build linking generated dir (private Mac/secure CI only,
+   never public CI), inject_private.py, SideStore.
 4. Adapt upstream runtime (cpu/kernel/hw/Wii-IOS/GX front-end/AX/WPAD)
    under GPL with per-file notices; per-set texcoord FIFO decode done m19,
    indirect packed decode + specular/attenuation done m18

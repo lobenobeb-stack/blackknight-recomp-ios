@@ -30,7 +30,7 @@ gen = (root / "generated_placeholder/generated_dispatch.cpp").read_text()
 chk("empty" in gen and "Register" not in gen,
     "placeholder dispatch must stay empty (no generated code in repo)")
 ignore = (root / ".gitignore").read_text()
-for pat in ("*.ipa", "*.iso", "*.dol", "GameData/", "generated/", "Artwork/"):
+for pat in ("*.ipa", "*.iso", "*.dol", "GameData/", "generated/", "Artwork/", "project.private.yml", "manifest.json"):
     chk(pat in ignore, f".gitignore missing {pat}")
 for ci in (".github/workflows/ios.yml", "codemagic.yaml"):
     text = (root / ci).read_text()

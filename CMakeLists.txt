@@ -14,6 +14,20 @@ enable_testing()
 # game-derived code. Never commit the real generated sources.
 set(BKR_GENERATED_SRC "generated_placeholder/generated_dispatch.cpp"
     CACHE FILEPATH "Generated dispatch TU (private in real builds)")
+# Private builds: point at Gabe's generated dir (277 TUs + private
+# generated_adapter.cpp). Globbed locally only; never committed.
+set(BKR_GENERATED_DIR "" CACHE PATH "Private generated-code dir (optional)")
+if(BKR_GENERATED_DIR)
+  if(NOT IS_DIRECTORY "${BKR_GENERATED_DIR}")
+    message(FATAL_ERROR "BKR_GENERATED_DIR not a directory: ${BKR_GENERATED_DIR}")
+  endif()
+  file(GLOB_RECURSE BKR_GENERATED_SOURCES "${BKR_GENERATED_DIR}/*.cpp")
+  if(NOT BKR_GENERATED_SOURCES)
+    message(FATAL_ERROR "No .cpp files in BKR_GENERATED_DIR")
+  endif()
+else()
+  set(BKR_GENERATED_SOURCES "${BKR_GENERATED_SRC}")
+endif()
 
 add_library(bkr_spike STATIC
   runtime/platform/ios/fiber.cpp
@@ -24,7 +38,7 @@ add_library(bkr_spike STATIC
   runtime/wiinative/disc_fs.c
   runtime/wiinative/gx_metal.c
   runtime/wiinative/gx_softfb.c
-  ${BKR_GENERATED_SRC})
+  ${BKR_GENERATED_SOURCES})
 target_include_directories(bkr_spike PUBLIC runtime)
 if(NOT MSVC)
   target_compile_options(bkr_spike PRIVATE -Wall -Wextra)
@@ -45,7 +59,7 @@ else()
   target_sources(bkr_spike PRIVATE runtime/platform/ios/platform_stubs.cpp)
 endif()
 
-foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20)
+foreach(t test_guest_memory test_fiber test_msl_emitter test_milestone1 test_milestone2 test_milestone3 test_milestone4 test_milestone5 test_milestone6 test_milestone7 test_milestone8 test_milestone9 test_milestone10 test_milestone11 test_milestone12 test_milestone13 test_milestone14 test_milestone15 test_milestone16 test_milestone17 test_milestone18 test_milestone19 test_milestone20 test_milestone22 test_milestone23 test_milestone24)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE bkr_spike m)
   if(NOT MSVC)

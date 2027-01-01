@@ -21,7 +21,7 @@ struct GeneratedManifest {
 };
 enum class GeneratedError {
   kOk, kWrongRegion, kBadEntry, kNoFunctions, kBadHash, kPlaceholder,
-  kCountMismatch
+  kCountMismatch, kEntryMismatch
 };
 inline bool IsSha256Hex(const std::string& s) {
   if (s.size() != 64) return false;

@@ -13,7 +13,14 @@ struct CpuContext {
 using GuestFn = void (*)(CpuContext&);
 class DispatchTable {
  public:
-  void Register(uint32_t guest_pc, GuestFn fn){ if(fn) table_[guest_pc]=fn; }
+  // Returns false on null fn or duplicate PC (first registration wins;
+  // duplicates counted so a private adapter cannot silently shadow).
+  bool Register(uint32_t guest_pc, GuestFn fn){
+    if(!fn) return false;
+    if(table_.count(guest_pc)){ duplicates_++; return false; }
+    table_[guest_pc]=fn; return true; }
+  bool Contains(uint32_t guest_pc) const { return table_.count(guest_pc)!=0; }
+  uint64_t duplicates() const { return duplicates_; }
   GuestFn Lookup(uint32_t guest_pc) const { auto it=table_.find(guest_pc); return it==table_.end()?nullptr:it->second; }
   size_t size() const { return table_.size(); }
   // Returns false when no recompiled function covers pc (interpreter
@@ -21,6 +28,7 @@ class DispatchTable {
   bool Call(CpuContext& ctx) const { GuestFn fn=Lookup(ctx.pc); if(!fn) return false; fn(ctx); return true; }
  private:
   std::unordered_map<uint32_t,GuestFn> table_;
+  uint64_t duplicates_=0;
 };
 // Provided by private generated code at link time in real builds;
 // placeholder TU provides an empty table so CI links without game data.

@@ -11,12 +11,14 @@
 #include "audio/ai_dma.h"
 #include "audio/ax_pipeline.h"
 #include "kernel/generated_manifest.h"
+#include "cpu/generated_link.h"
+#include "kernel/runtime_session.h"
 
 @implementation BKRBridge
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS spike (milestone 21). Region %s. "
+      @"BlackKnightRecomp iOS spike (milestone 24). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
       bkr::kGameId, bkr::GeneratedDispatch().size()];
@@ -133,6 +135,19 @@
   gm.placeholder=true;
   if (bkr::ValidateGeneratedManifest(gm,2) !=
       bkr::GeneratedError::kPlaceholder) return NO;
+  // Generated-module link + platform/session seams (m22-m24).
+  const bkr::GeneratedModule& ph = bkr::GeneratedModuleInfo();
+  if (!ph.placeholder || ph.function_count != 0) return NO;
+  bkr::CountingVideoBackend video; bkr::CountingAudioOut audio;
+  bkr::ScriptedInput input;
+  bkr::PlatformServices plat; plat.video=&video; plat.audio=&audio;
+  plat.input=&input; plat.now_nanos=[](){ return (uint64_t)1; };
+  plat.documents_path="/d"; plat.bundle_path="/b";
+  if (bkr::ValidatePlatformServices(plat) != bkr::kPlatformOk) return NO;
+  bkr::DispatchTable lt;
+  lt.Register(0x80003000, [](bkr::CpuContext& c){ c.pc=c.lr; });
+  lt.Register(0x80003000, [](bkr::CpuContext& c){ c.pc=c.lr; });
+  if (lt.size() != 1 || lt.duplicates() != 1) return NO;
   return YES;
 }
 
