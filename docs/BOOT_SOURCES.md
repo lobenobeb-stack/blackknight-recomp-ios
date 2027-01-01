@@ -141,3 +141,22 @@ processing (captured+counted, voices silent), VI origin
 double-buffer selection, MTLBinaryArchive persistence, Swift/
 Metal Codemagic compile + iPhone title/menu proof. Standalone
 native port; no emulator, no ISO importer, no fake FPS.
+
+## Milestone 65 black-frame boot (phone 2027-01-01 17:13)
+
+P0: IPC mailbox was serviced at 0xCD000000 (CP mirror); real
+HW_IPC_PPCMSG/PPCCTRL/ARMMSG are physical 0x0D800000, Broadway
+virtual 0xCD800000 (WiiBrew Hollywood registers), with
+HW_PPCIRQFLAG/MASK at +0x30/+0x34 (bit30 = IPC). Every guest
+IOS_Open faulted and ack-waited forever: black, no DI/GX init.
+Also: PPC_CHECK_IRQ unconditional (guest self-clock starved when
+gated on IRQ-pending), clock ticks from VIGetRetraceCount/MMIO
+polls, FIFO flush on VI poll + retrace tick, FIFO split-command
+tail-carry, DI SDK probe (0x8D fail 0x0052100, 0xA4 ReportKey 2 /
+0x0053100, RequestError stateful), ReadDiskID Wii magic, ES
+ioctlv GetTitleID/GetDataDir/GetDeviceID real outputs, CMODE0
+blend/write-mask + scissor/viewport decode, live Metal layer
+re-attach + drawable size, real-count boot overlay until first
+presented frame. SWING/GUARD are proper round buttons (same
+dark-glass style, sword/shield only). Codemagic rebuild needed
+(Swift/bridge/renderer); dylib rebuild needed (shim macro).

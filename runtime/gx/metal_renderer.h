@@ -70,6 +70,10 @@ class IVideoBackend {
     return false;
   }
   virtual void PresentXFB() = 0;  // VI-paced present of XFB/blank
+  // m65: SwiftUI may recreate the MTKView/layer while the guest
+  // keeps running; re-point present at the live layer instead of
+  // nextDrawable on a detached one (black screen, controls fine).
+  virtual void SetLayer(void* /*metal_layer*/) {}
   // m62 shader warm-up: compile pipelines that are certain to be
   // needed (present/copy quad) during loading, return real count
   // compiled. GX TEV variants compile on first use and are

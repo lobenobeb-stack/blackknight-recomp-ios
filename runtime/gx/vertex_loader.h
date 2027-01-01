@@ -225,27 +225,30 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
     out.depth_test = (zmode & 1u) != 0;
     out.depth_func = (zmode >> 1) & 7u;
     out.depth_update = (zmode & 0x10u) != 0;
+    // m65 CMODE0 (BP 0x41) correct fields, matching
+    // gx_metal_pipeline_from_bp: color upd bit3, alpha bit4,
+    // dst 5-7, src 8-10, subtract bit11. Shifted decode made
+    // blended draws black; BP 0x43 is dst-alpha, not write mask
+    // (nonzero there zeroed the Metal write mask = invisible).
     uint32_t blend = snap.bp[0x41];
     out.blend_enable = (blend & 1u) != 0;
-    out.blend_dst = (blend >> 2) & 7u;
-    out.blend_src = (blend >> 5) & 7u;
-    out.blend_subtract = (blend & 0x100u) != 0;
-    uint32_t pe_ctrl = snap.bp[0x43];
-    if (pe_ctrl) {
-      out.color_update = (pe_ctrl & 1u) != 0;
-      out.alpha_update = (pe_ctrl & 2u) != 0;
-    }
+    out.color_update = (blend & 0x08u) != 0;
+    out.alpha_update = (blend & 0x10u) != 0;
+    out.blend_dst = (blend >> 5) & 7u;
+    out.blend_src = (blend >> 8) & 7u;
+    out.blend_subtract = (blend & 0x800u) != 0;
     out.cull_mode = (snap.bp[0x00] >> 14) & 3u;
-    auto sc = [](uint32_t v, int shift) {
-      int c = (int)((v >> shift) & 0x7FFu) - 342;
-      return (float)(c < 0 ? 0 : c);
-    };
+    // m65: use Gabe's gx_decode_scissor (x in high 12 bits;
+    // local decode transposed x/y, cutting right 160px).
     if (snap.bp[0x20] || snap.bp[0x21]) {
-      float x0 = sc(snap.bp[0x20], 0), y0 = sc(snap.bp[0x20], 12);
-      float x1 = sc(snap.bp[0x21], 0), y1 = sc(snap.bp[0x21], 12);
-      if (x1 > x0 && y1 > y0) {
-        out.scissor[0] = x0; out.scissor[1] = y0;
-        out.scissor[2] = x1 - x0 + 1; out.scissor[3] = y1 - y0 + 1;
+      int x0=0,y0=0,x1=0,y1=0;
+      gx_decode_scissor(snap.bp[0x20], snap.bp[0x21], snap.bp[0x22],
+                        &x0, &y0, &x1, &y1, nullptr, nullptr);
+      if (x1 >= x0 && y1 >= y0) {
+        out.scissor[0] = x0 < 0 ? 0 : (float)x0;
+        out.scissor[1] = y0 < 0 ? 0 : (float)y0;
+        out.scissor[2] = (float)(x1 - x0 + 1);
+        out.scissor[3] = (float)(y1 - y0 + 1);
       }
     }
     auto xf_f = [&](int idx) {
@@ -254,14 +257,15 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
       std::memcpy(&f, &u, 4);
       return f;
     };
-    float wd = xf_f(0x1A), ht = xf_f(0x1B);
-    float xo = xf_f(0x1E), yo = xf_f(0x1F);
-    if (wd > 0 && ht > 0 && std::isfinite(wd) && std::isfinite(ht) &&
-        std::isfinite(xo) && std::isfinite(yo)) {
-      out.viewport[0] = xo - wd;
-      out.viewport[1] = yo - ht;
-      out.viewport[2] = 2 * wd;
-      out.viewport[3] = 2 * ht;
+    // m65: XF viewport raw[1] is -height/2, so ht>0 never passed
+    // and viewport stayed default. Use gx_decode_viewport.
+    float raw[6];
+    for (int i = 0; i < 6; i++) raw[i] = xf_f(0x1A + i);
+    if (raw[0] > 0 && raw[1] < 0 && std::isfinite(raw[0]) &&
+        std::isfinite(raw[1]) && std::isfinite(raw[3]) &&
+        std::isfinite(raw[4])) {
+      gx_decode_viewport(raw, &out.viewport[0], &out.viewport[1],
+                         &out.viewport[2], &out.viewport[3]);
     }
   }
   uint32_t tc = 1;

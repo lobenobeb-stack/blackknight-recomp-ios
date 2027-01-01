@@ -84,7 +84,9 @@ int main() {
   assert(s.stats().a_presses == 1 && s.stats().plus_presses == 1);
   assert(s.stats().fps_ema > 30 && s.stats().fps_ema < 120);
   assert(s.stats().mmio_writes >= 8 && s.stats().wgp_bytes == 4);
-  assert(RetraceCount() == 3);
+  // m65: MMIO polls tick the guest clock, so retrace may pass 3
+  // in real time; it must never go backwards / freeze below frames.
+  assert(RetraceCount() >= 3);
   // Save service: write/read/probe, missing = error counted.
   const uint8_t save[4] = {1, 2, 3, 4};
   assert(s.SaveWrite("save.bin", save, 4));

@@ -45,6 +45,7 @@ class MetalRenderer final : public IVideoBackend {
     layer_.device = device_;
     layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer_.framebufferOnly = YES;
+    EnsureDrawableSize();  // m65
     // m63 triple-sliced upload buffers (one per in-flight CB).
     for (size_t i = 0; i < SlicedRingBuffer::kSlices; i++) {
       vertex_bufs_[i] = [device_ newBufferWithLength:kRingBytes
@@ -292,6 +293,7 @@ class MetalRenderer final : public IVideoBackend {
       stats_.present_gated++;
       return;
     }
+    EnsureDrawableSize();  // m65: zero size = nil drawable = black
     if (in_flight_) dispatch_semaphore_wait(in_flight_, DISPATCH_TIME_FOREVER);
     id<CAMetalDrawable> drawable = [layer_ nextDrawable];
     if (!drawable) {
@@ -344,6 +346,17 @@ class MetalRenderer final : public IVideoBackend {
     stats_.pending_draws = pending_.size();
   }
 
+  void SetLayer(void* layer) override {
+    // m65 live-layer re-attach (see IVideoBackend::SetLayer).
+    CAMetalLayer* next = (__bridge CAMetalLayer*)layer;
+    if (!next || next == layer_) { EnsureDrawableSize(); return; }
+    layer_ = next;
+    layer_.device = device_;
+    layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer_.framebufferOnly = YES;
+    EnsureDrawableSize();
+    xfb_dirty_ = true;  // re-present current XFB on the new layer
+  }
   void Shutdown() override {
     pipelines_.clear();
     textures_.clear();
@@ -363,6 +376,19 @@ class MetalRenderer final : public IVideoBackend {
   FrameStats stats() const override { return stats_; }
 
  private:
+  // MTKView normally sizes its layer, but present happens from
+  // the guest thread outside MTKView draw; a recreated/unsized
+  // layer yields nil drawables and a black screen. Size from
+  // bounds*scale when unset (never shrink a sized layer).
+  void EnsureDrawableSize() {
+    if (!layer_) return;
+    CGSize cur = layer_.drawableSize;
+    if (cur.width > 0 && cur.height > 0) return;
+    CGSize b = layer_.bounds.size;
+    CGFloat scale = layer_.contentsScale > 0 ? layer_.contentsScale : 1;
+    if (b.width > 0 && b.height > 0)
+      layer_.drawableSize = CGSizeMake(b.width * scale, b.height * scale);
+  }
   static constexpr size_t kRingBytes = 4 * 1024 * 1024;
   struct PresentUniforms { float uv_rect[4]; };
 

@@ -23,9 +23,12 @@
 //  - PE 0xCC001000 / CP 0xCC000000: token + finish status fed by the
 //    session draining Gabe gx_fifo pe_events (previously never
 //    drained: GXSetDrawDone/token sync never fired).
-//  - IPC 0xCD000000: PPCMSG/PPCCTRL/ARMMSG/ARMCTRL mailbox. Before
-//    m37 CD000000 aliased CP status (read always 0), so every IOS
-//    call (IOS_Open /dev/di, /dev/fs saves) polled ack forever.
+//  - IPC 0xCD800000: PPCMSG/PPCCTRL/ARMMSG/ARMCTRL mailbox
+//    (physical 0x0D800000, WiiBrew Hollywood registers). m65 P0:
+//    m37 serviced 0xCD000000 (CP mirror) instead, so every real
+//    guest IOS_Open faulted on the mailbox and polled ack forever
+//    -- black screen, no DI/GX init. HW_PPCIRQFLAG/MASK at
+//    +0x30/+0x34 (bit30 = IPC) alongside.
 //    Now a CTRL send bit synchronously services the request through
 //    the session IOS HLE and raises ack+reply+PI IPC.
 // Unknown offsets are stored + counted, never fault-stalled.
@@ -80,6 +83,7 @@ struct Hollywood {
     vi_vtr_ = 0; vi_line_ = 0;
     pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
     ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
+    hw_irq_flag_ = 0; hw_irq_mask_ = 0xFFFFFFFFu;
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
     dsp_out_queue_.clear();
     dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
@@ -105,7 +109,7 @@ struct Hollywood {
   }
   void RegisterInto(MmioBus& bus) {
     // CP, PE, VI, PI, MI, DSP, DI/SI/EXI/AI page, WGP; CC + CD.
-    // CD000000 block is IPC, not a CP mirror (handled in Read/Write).
+    // CD mirrors of CP..WGP; IPC/Hollywood regs are CD800000.
     static const uint32_t kBlocks[] = {0x000000, 0x001000, 0x002000,
                                        0x003000, 0x004000, 0x005000,
                                        0x006000, 0x008000};
@@ -120,6 +124,14 @@ struct Hollywood {
               return Write(base + off, v, width);
             });
       }
+    // m65 Hollywood/IPC block 0xCD800000 (physical 0x0D800000).
+    bus.Register(0xCD800000u,
+        [this](uint32_t off, uint32_t& v, int width) {
+          return Read(0xCD800000u + off, v, width);
+        },
+        [this](uint32_t off, uint32_t v, int width) {
+          return Write(0xCD800000u + off, v, width);
+        });
   }
   bool Read(uint32_t ea, uint32_t& v, int width = 4) {
     (void)width;
@@ -130,7 +142,10 @@ struct Hollywood {
     // write-gather buffer (<32KiB flush threshold, RunFrame not
     // running while guest code blocks). Drain it before answering
     // or the wait deadlocks. Real CP processes continuously.
-    if (block == 0x000000 || block == 0x001000 || block == 0x003000)
+    // m65: VI status polls too -- a frame's FIFO (<32KiB) must
+    // reach EFB copy/present before the guest waits on retrace.
+    if (block == 0x000000 || block == 0x001000 || block == 0x002000 ||
+        block == 0x003000)
       FlushFifo();
     if (IsIpc(ea)) { v = IpcRead(off); return true; }
     if (block == 0x000000) {  // CP
@@ -327,7 +342,7 @@ struct Hollywood {
 
  private:
   static bool IsIpc(uint32_t ea) {
-    return (ea & 0xFF000000u) == 0xCD000000u && (ea & 0xFF000u) == 0;
+    return (ea & ~0xFFFu) == 0xCD800000u;  // m65 real base
   }
   uint32_t IpcRead(uint32_t off) const {
     switch (off) {
@@ -335,10 +350,17 @@ struct Hollywood {
       case 0x04: return ipc_ctrl_;
       case 0x08: return ipc_arm_msg_;
       case 0x0C: return ipc_ctrl_;  // ARMCTRL mirrors ack state
+      case 0x30: return hw_irq_flag_;  // HW_PPCIRQFLAG bit30=IPC
+      case 0x34: return hw_irq_mask_;  // HW_PPCIRQ MASK
       default: return 0;
     }
   }
   void IpcWrite(uint32_t off, uint32_t v, uint32_t mask) {
+    if (off == 0x30) { hw_irq_flag_ &= ~(v & mask); RefreshLevels(); return; }
+    if (off == 0x34) {
+      hw_irq_mask_ = (hw_irq_mask_ & ~mask) | (v & mask);
+      RefreshLevels(); return;
+    }
     if (off == 0x00) {
       ipc_msg_ = (ipc_msg_ & ~mask) | (v & mask);
       return;
@@ -359,6 +381,7 @@ struct Hollywood {
       if (result < 0) stats.ipc_errors++;
       ipc_arm_msg_ = ipc_msg_;
       ipc_ctrl_ |= 0x02u | 0x04u;  // Y2 ack + Y1 reply
+      hw_irq_flag_ |= 1u << 30;    // HW_PPCIRQFLAG IPC bit
     }
     RefreshLevels();
   }
@@ -511,6 +534,7 @@ struct Hollywood {
   uint16_t pe_token_ = 0;
   bool pe_token_status_ = false, pe_finish_status_ = false;
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
+  uint32_t hw_irq_flag_ = 0, hw_irq_mask_ = 0xFFFFFFFFu;  // m65
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
   std::deque<uint32_t> dsp_out_queue_;
   uint16_t dsp_mail_hi_ = 0;

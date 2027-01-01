@@ -82,6 +82,12 @@ void SetIrqPending(bool pending);
 // waiting for VI retrace still progresses. Session owns present /
 // input; on_tick only bumps Hollywood VI/PI state.
 void SetGuestClock(bool enabled, std::function<void()> on_tick);
+// m65: advance the 60Hz guest clock if due (retrace + session
+// on_tick: FIFO flush + VI bump + WPAD pump when ctx given).
+// Called from ppc_check_irq loop backedges, ovr_VIGetRetraceCount
+// and MMIO poll reads -- every place a blocked guest can spin
+// waiting for time/hardware, so no wait can freeze retrace.
+void TickGuestClock(PPCContext* ctx, uint8_t* base);
 // Clear per-session hook state (WPAD callbacks/formats, KPAD prev
 // buttons, guest thread fibers, pending IRQs) on Play restart so
 // stale guest callback addresses never fire into a new session.

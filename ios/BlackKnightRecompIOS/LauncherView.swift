@@ -602,6 +602,7 @@ struct GameView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
     @State private var detail = ""
+    @State private var bootProgress = ""  // m65 real counts
     private let padTimer = Timer.publish(every: 1.0 / 60.0,
                                          on: .main, in: .common).autoconnect()
     private let ink = Color(red: 0.07, green: 0.03, blue: 0.05)
@@ -644,6 +645,8 @@ struct GameView: View {
         if newStage != stage { stage = newStage }
         let newDetail = BKRBridge.playDetailSummary()
         if newDetail != detail { detail = newDetail }
+        let newBoot = BKRBridge.bootProgressSummary()
+        if newBoot != bootProgress { bootProgress = newBoot }
         guard let pad = GCController.current?.extendedGamepad else {
             BKRBridge.setControllerConnected(false, a: false, b: false,
                 x: false, y: false, leftShoulder: false,
@@ -738,6 +741,19 @@ struct GameView: View {
                         }
                         .accessibilityLabel("Back to launcher")
                         Spacer()
+                        if !bootProgress.isEmpty {
+                            // m65 plain boot progress (real counts,
+                            // vanishes at first presented frame).
+                            Text(bootProgress)
+                                .font(MedievalFont.counter)
+                                .foregroundColor(.white.opacity(0.85))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.black.opacity(0.45))
+                                .cornerRadius(10)
+                            Spacer()
+                        }
                         if showFps, let fpsText {
                             Text(fpsText)
                                 .font(MedievalFont.counter)
@@ -755,6 +771,7 @@ struct GameView: View {
         .onAppear {
             stage = BKRBridge.playStatusSummary()
             detail = BKRBridge.playDetailSummary()
+            bootProgress = BKRBridge.bootProgressSummary()
         }
         .onReceive(padTimer) { _ in pollController() }
         .onChange(of: scenePhase) { phase in

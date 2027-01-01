@@ -110,13 +110,13 @@ int main() {
   // IPC/IOS: open /dev/di, DVDLowRead ioctl, FS save round-trip,
   // readdir + getusage ioctlv, ES title id, unknown device error.
   auto ipc = [&](uint32_t req) {
-    mmio_write32(0xCD000000, req);
-    mmio_write32(0xCD000004, 0x31);  // X1 + IY1 + IY2
-    uint32_t ctrl = mmio_read32(0xCD000004);
+    mmio_write32(0xCD800000, req);
+    mmio_write32(0xCD800004, 0x31);  // X1 + IY1 + IY2
+    uint32_t ctrl = mmio_read32(0xCD800004);
     assert((ctrl & 0x06) == 0x06);   // Y2 ack + Y1 reply
     uint32_t result = 0;
     assert(s.memory()->ld32(req + 4, result));
-    mmio_write32(0xCD000004, 0x36);  // W1C Y1/Y2 + IY
+    mmio_write32(0xCD800004, 0x36);  // W1C Y1/Y2 + IY
     return (int32_t)result;
   };
   auto put_req = [&](uint32_t req, uint32_t cmd, uint32_t fd,
@@ -331,10 +331,11 @@ int main() {
     gx_draw_record rec{};
     rec.vertex_count = 3;
     rec.state.bp[0x40] = 1u | (3u << 1) | 0x10u;   // depth le+update
-    rec.state.bp[0x41] = 1u | (5u << 2) | (4u << 5);  // blend srcA/dst1-a
+    // m65 CMODE0: blend|color|alpha upd, dst5<<5, src4<<8.
+    rec.state.bp[0x41] = 1u | 0x18u | (5u << 5) | (4u << 8);
     rec.state.bp[0x00] = 2u << 14;                 // cull back
-    rec.state.bp[0x20] = 342u | (342u << 12);      // scissor 0,0
-    rec.state.bp[0x21] = (342u + 639) | ((342u + 479) << 12);
+    rec.state.bp[0x20] = (342u << 12) | 342u;      // scissor x0,y0
+    rec.state.bp[0x21] = ((342u + 639) << 12) | (342u + 479);
     gx_metal_vertex verts[3] = {};
     for (auto& vtx : verts) { vtx.position[3] = 1; vtx.color[3] = 1; }
     DrawQueue q; VertexLoaderStats vst;
@@ -342,6 +343,7 @@ int main() {
     const DrawCmd& cmd = q.cmds()[0];
     assert(cmd.depth_test && cmd.depth_update && cmd.depth_func == 3);
     assert(cmd.blend_enable && cmd.blend_src == 4 && cmd.blend_dst == 5);
+    assert(cmd.color_update && cmd.alpha_update && !cmd.blend_subtract);
     assert(cmd.cull_mode == 2);
     assert(cmd.scissor[2] == 640 && cmd.scissor[3] == 480);
     DrawCmd other = cmd;

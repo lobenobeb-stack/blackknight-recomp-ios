@@ -132,8 +132,12 @@ double ppc_frsqrte(double v);
 void bkr_ppc_mem_fault(uint32_t ea, int is_write);
 }
 #define PPC_CALL_INDIRECT(addr) ppc_call_indirect(ctx, base, (addr))
-#define PPC_CHECK_IRQ() \
-  do { if (g_ppcIrqPending) ppc_check_irq(ctx, base); } while (0)
+// m65: unconditional. Gating on g_ppcIrqPending meant the guest
+// self-clock inside ppc_check_irq never ran while the guest polled
+// VIGetRetraceCount / a RAM flag with no IRQ pending -- retrace
+// froze, the wait never ended, black screen (phone 17:13).
+// ppc_check_irq throttles its clock check internally.
+#define PPC_CHECK_IRQ() ppc_check_irq(ctx, base)
 
 // Masked-arena memory helpers. Upstream ld*n are the MMIO-safe-base
 // variants (base register proven RAM); here they still translate,

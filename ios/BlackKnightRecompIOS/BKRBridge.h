@@ -25,6 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)attachLayer:(id)layer;
 + (NSString *)playStatusSummary;
 + (NSString *)playDetailSummary;
+// m65 real-count boot progress; empty once first frame presents.
++ (NSString *)bootProgressSummary;
 + (BOOL)tickPlayFrame;
 // m36 DolphiniOS-pattern shell: pause on background/interruption,
 // thermal quality cap for next Play (patterns only, no JIT/importer).

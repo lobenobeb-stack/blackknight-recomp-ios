@@ -217,15 +217,13 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_call_indirect(P
   g_diag.last_uncovered_pc = addr;
   g_diag.last_uncovered_lr = ctx.lr;
 }
-extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
-  g_diag.irq_checks++;
-  // m37 guest self-clocking retrace: a guest blocked inside one
-  // generated call polling VIGetRetraceCount / waiting on the VI
-  // interrupt must still see time pass; the session only bumps
-  // retrace between RunFrame calls, which never happen while the
-  // guest call is blocked. Advance at 60Hz wall time here (guest
-  // loop backedges call PPC_CHECK_IRQ). Session callback bumps
-  // Hollywood VI/PI + retrace count; present/input stay session-side.
+namespace bkr {
+void TickGuestClock(PPCContext* ctx, uint8_t* base) {
+  // m37/m65 guest self-clocking retrace: a guest blocked inside
+  // one generated call polling VIGetRetraceCount / VI MMIO / a
+  // RAM flag must still see time pass; RunFrame never runs while
+  // the guest call is blocked. Advance at 60Hz wall time here.
+  // Session callback flushes FIFO + bumps Hollywood VI/PI.
   if (g_clock_enabled) {
     using namespace std::chrono;
     uint64_t ns = (uint64_t)duration_cast<nanoseconds>(
@@ -242,10 +240,10 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
       // before title). Pump per retrace from the guest clock,
       // reentrancy-guarded; ctx is saved/restored by the pump.
       static thread_local bool pumping = false;
-      if (!pumping && (ctx.msr & 0x8000u)) {
+      if (!pumping && ctx && base && (ctx->msr & 0x8000u)) {
         pumping = true;
-        bkr::PumpWpadCallbacks(ctx, base);
-        bkr::FireSamplingCallback(ctx, base);
+        bkr::PumpWpadCallbacks(*ctx, base);
+        bkr::FireSamplingCallback(*ctx, base);
         pumping = false;
       }
       if (ns - g_clock_last_ns > 250000000ull) {
@@ -254,7 +252,17 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
       }
     }
   }
+}
+}  // namespace bkr
+extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
+  g_diag.irq_checks++;
   bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
+  // m65: PPC_CHECK_IRQ is now unconditional at loop backedges;
+  // throttle the wall-clock check so tight loops stay cheap.
+  // IRQ-pending/decrementer paths never wait for the throttle.
+  static thread_local uint32_t throttle = 0;
+  if (g_ppcIrqPending || dec || ((++throttle & 0xFFFu) == 0))
+    bkr::TickGuestClock(&ctx, base);
   if (!(g_ppcIrqPending || dec) || !(ctx.msr & 0x8000u) || g_in_irq)
     return;
   // Deliver into the guest external-interrupt vector (0x80000500;
@@ -288,6 +296,7 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
 // registers on the read half of every narrow write.
 static uint32_t MmioRead(uint32_t ea, int width) {
   g_diag.mmio_reads++;
+  bkr::TickGuestClock(nullptr, nullptr);  // m65 poll-wait clock
   uint32_t v = 0;
   if (!g_mmio || !g_mmio->Read(ea, v, width)) {
     g_diag.mmio_faults++;
@@ -677,7 +686,9 @@ OVR(OSFatal, 0x8054024C) {
   Unimplemented(0x8054024Cu);
 }
 OVR(VIGetRetraceCount, 0x80554C58) {
-  (void)base; g_diag.ovr_calls++; ctx.r[3] = g_retrace;
+  g_diag.ovr_calls++;
+  bkr::TickGuestClock(&ctx, base);  // m65: polling retrace advances it
+  ctx.r[3] = g_retrace;
 }
 OVR(WPADInit, 0x803D3750) {
   (void)base; g_diag.ovr_calls++; g_wpad_init = true;

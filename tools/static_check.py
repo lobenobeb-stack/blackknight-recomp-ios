@@ -572,3 +572,28 @@ chk('visibility("default"), used' in bld and "macho_exports" in bld
 for tool in ("inject_private.py", "verify_injection.py"):
     chk("macho_exports" in (root / "tools" / tool).read_text(),
         f"m64 {tool} export-trie check missing")
+
+# m65 black-frame boot: unconditional IRQ check + clock tick sites,
+# VI-read FIFO flush, boot progress overlay, live-layer re-attach.
+shim = (root / "runtime/upstream_shim/ppc_context.h").read_text()
+chk("#define PPC_CHECK_IRQ() ppc_check_irq(ctx, base)" in shim,
+    "m65 PPC_CHECK_IRQ must be unconditional (guest clock starved)")
+hooks = (root / "runtime/cpu/upstream_hooks.cpp").read_text()
+chk(hooks.count("TickGuestClock") >= 4,
+    "m65 TickGuestClock sites missing (irq/retrace/mmio)")
+chk("block == 0x002000" in (root / "runtime/hw/hollywood.h").read_text(),
+    "m65 VI-read FIFO flush missing")
+bridge = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
+chk("bootProgressSummary" in bridge and "refreshDetail" in bridge
+    and "SetLayer" in bridge,
+    "m65 bridge boot-progress/detail/layer missing")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk("bootProgressSummary" in launcher,
+    "m65 boot progress overlay missing")
+touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
+chk("pressedRim" in touch and "MedievalIcon(kind: .sword" in touch
+    and "MedievalIcon(kind: .shield" in touch,
+    "m65 control polish / sword-shield-only missing")
+
+chk("0xCD800000" in (root / "runtime/hw/hollywood.h").read_text(),
+    "m65 IPC mailbox must be at 0xCD800000")

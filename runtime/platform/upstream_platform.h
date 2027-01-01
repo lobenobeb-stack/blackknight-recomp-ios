@@ -92,6 +92,9 @@ class CountingVideoBackend : public IVideoBackend {
       case PresentKind::kBlankMedieval: blank_presents++; break;
     }
   }
+  void SetLayer(void* layer) override {
+    layer_sets++; last_layer = layer;
+  }
   void Shutdown() override { initialized = false; }
   FrameStats stats() const override {
     FrameStats s; s.frames_presented = presents;
@@ -113,6 +116,7 @@ class CountingVideoBackend : public IVideoBackend {
   uint64_t pending_draws = 0;
   uint32_t last_xfb_w = 0, last_xfb_h = 0;
   bool xfb_valid = false;
+  uint64_t layer_sets = 0; void* last_layer = nullptr;  // m65
   std::string event_log;  // m63 ordering diagnostics (tests)
   bool emit_xfb_pixels = false;  // test opt-in readback colour
   uint8_t xfb_r = 0, xfb_g = 0, xfb_b = 0;

@@ -251,10 +251,10 @@ extern "C" const char kBKRMedievalLauncherMarker[] =
     // IPC: send bit services request, ack+reply bits set.
     int ipc_calls = 0;
     hw.on_ipc = [&](uint32_t req) { ipc_calls++; return req == 0x8000 ? 0 : -101; };
-    if (!bus.Write(0xCD000000u, 0x8000u, 4)) return NO;
-    if (!bus.Write(0xCD000004u, 0x11u, 4)) return NO;  // X1 + IRQEN
-    if (!bus.Read(0xCD000004u, v, 4) || ipc_calls != 1) return NO;
-    if ((v & 0x0Au) != 0x0Au) return NO;  // Y1 ack + Y2 reply
+    if (!bus.Write(0xCD800000u, 0x8000u, 4)) return NO;
+    if (!bus.Write(0xCD800004u, 0x31u, 4)) return NO;  // X1+IY1+IY2
+    if (!bus.Read(0xCD800004u, v, 4) || ipc_calls != 1) return NO;
+    if ((v & 0x06u) != 0x06u) return NO;  // Y2 ack + Y1 reply (m52)
     // PI cause: IPC line asserted; mask gates pending.
     if (!bus.Read(0xCC003000u, v, 4) || !(v & (1u << 14))) return NO;
     if (hw.irq_pending()) return NO;  // mask still 0
@@ -262,7 +262,7 @@ extern "C" const char kBKRMedievalLauncherMarker[] =
     if (!hw.irq_pending()) return NO;
     // CP status still drained, distinct from IPC MSG.
     if (!bus.Read(0xCC000000u, v, 4) || v != 0) return NO;
-    if (!bus.Read(0xCD000000u, v, 4) || v != 0x8000u) return NO;
+    if (!bus.Read(0xCD800000u, v, 4) || v != 0x8000u) return NO;
   }
   return YES;
 }
@@ -341,7 +341,12 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (NSString *)attachLayer:(id)layer {
   PlayState& p = Play();
-  if (p.running) return p.stage;
+  // m65: SwiftUI recreated the MTKView while guest runs -- point
+  // present at the live layer, don't keep a detached one.
+  if (p.running) {
+    if (p.video) p.video->SetLayer((__bridge void*)layer);
+    return p.stage;
+  }
   // m41 boot audit: a previous blocked/stopped attempt left its
   // session/video/audio alive; rebuilding over it leaked guest
   // fibers/hook state into the next Play. Tear down first so
@@ -554,6 +559,36 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (NSString *)playStatusSummary { return Play().stage; }
 + (NSString *)playDetailSummary { return Play().detail; }
++ (NSString *)bootProgressSummary {
+  // m65 plain boot progress, real counts only. Empty once a real
+  // frame presented (draws + presents), so the overlay vanishes
+  // when the game picture arrives -- never fake progress.
+  PlayState& p = Play();
+  if (!p.running || !p.session) return @"";
+  const auto& st = p.session->stats();
+  if (st.presents > 0 && st.fifo_draws > 0) return @"";
+  const auto& hd = bkr::GetHookDiagnostics();
+  return [NSString stringWithFormat:
+      @"Booting\u2026 entry %llu/%llu \u00b7 frames %llu \u00b7 "
+       "draws %llu \u00b7 FIFO %llu KB \u00b7 copies %llu \u00b7 "
+       "presents %llu\n"
+       "disc reads %llu \u00b7 IPC %llu (err %llu) \u00b7 "
+       "MMIO r%llu/w%llu \u00b7 IRQ %llu \u00b7 retrace %u",
+      (unsigned long long)st.entry_started,
+      (unsigned long long)st.entry_returned,
+      (unsigned long long)st.frames,
+      (unsigned long long)st.fifo_draws,
+      (unsigned long long)(p.session->hollywood_stats().wgp_bytes / 1024),
+      (unsigned long long)st.efb_copies,
+      (unsigned long long)st.presents,
+      (unsigned long long)st.di_reads,
+      (unsigned long long)st.ipc_requests,
+      (unsigned long long)st.ipc_errors,
+      (unsigned long long)hd.mmio_reads,
+      (unsigned long long)hd.mmio_writes,
+      (unsigned long long)hd.irq_delivered,
+      bkr::RetraceCount()];
+}
 + (void)setPlayPaused:(BOOL)paused {
   PlayState& p = Play();
   p.paused = paused;
@@ -567,35 +602,12 @@ NSString* StageName(bkr::BootStage s) {
                          : bkr::ThermalState::kNominal;
   p.lowPower = lowPower;
 }
-+ (BOOL)tickPlayFrame {
++ (void)refreshDetail {
+  // m65: detail/boot counts refresh every tick, including while
+  // the guest entry call is in flight (previously tick returned
+  // early and detail froze at dispatch -- black screen, no data).
   PlayState& p = Play();
-  if (!p.running || !p.session) return NO;
-  if (p.paused) return YES;  // keep last XFB on screen, no clear
-  // 60Hz guest pacer (m36): 120Hz displays don't double-run the
-  // guest; hitches catch up at most 3 frames, drops counted.
-  // m50: guest entry/main loop may never return per frame.
-  // Running it on the main thread froze touch (A/+START could
-  // never advance title/menu) and pause/back. Run guest frames
-  // on a serial background queue (upstream guest-thread model);
-  // main thread keeps presenting last XFB + receiving touch.
-  if (p.guest_in_flight.load()) return YES;
-  uint32_t due = p.pacer.Advance(bkr::ios::MonotonicNanos());
-  if (due == 0) return YES;
-  p.guest_in_flight.store(true);
-  static dispatch_queue_t guestQ = dispatch_queue_create(
-      "com.gabe.blackknight.guest", DISPATCH_QUEUE_SERIAL);
-  auto session = p.session; auto video = p.video;
-  auto audio = p.audio; auto table = p.table;
-  uint64_t gen = p.generation;
-  dispatch_async(guestQ, ^{
-    (void)video; (void)audio; (void)table;  // keep alive (m62)
-    for (uint32_t i = 0; i < due; i++) {
-      if (gen != Play().generation) break;
-      session->RunFrame();
-    }
-    p.guest_in_flight.store(false);
-  });
-  BOOL covered = YES;
+  if (!p.session) return;
   const auto& st = p.session->stats();
   const auto& hd = bkr::GetHookDiagnostics();
   p.detail = [NSString stringWithFormat:
@@ -645,6 +657,38 @@ NSString* StageName(bkr::BootStage s) {
                                : 0),
       hd.last_unimplemented_ovr_pc,
       (unsigned long long)st.uncovered_pcs];
+}
++ (BOOL)tickPlayFrame {
+  PlayState& p = Play();
+  if (!p.running || !p.session) return NO;
+  [self refreshDetail];
+  if (p.paused) return YES;  // keep last XFB on screen, no clear
+  // 60Hz guest pacer (m36): 120Hz displays don't double-run the
+  // guest; hitches catch up at most 3 frames, drops counted.
+  // m50: guest entry/main loop may never return per frame.
+  // Running it on the main thread froze touch (A/+START could
+  // never advance title/menu) and pause/back. Run guest frames
+  // on a serial background queue (upstream guest-thread model);
+  // main thread keeps presenting last XFB + receiving touch.
+  if (p.guest_in_flight.load()) return YES;  // detail refreshed above
+  uint32_t due = p.pacer.Advance(bkr::ios::MonotonicNanos());
+  if (due == 0) return YES;
+  p.guest_in_flight.store(true);
+  static dispatch_queue_t guestQ = dispatch_queue_create(
+      "com.gabe.blackknight.guest", DISPATCH_QUEUE_SERIAL);
+  auto session = p.session; auto video = p.video;
+  auto audio = p.audio; auto table = p.table;
+  uint64_t gen = p.generation;
+  dispatch_async(guestQ, ^{
+    (void)video; (void)audio; (void)table;  // keep alive (m62)
+    for (uint32_t i = 0; i < due; i++) {
+      if (gen != Play().generation) break;
+      session->RunFrame();
+    }
+    p.guest_in_flight.store(false);
+  });
+  [self refreshDetail];
+  BOOL covered = YES;
   if (!covered) {
     p.stage = [NSString stringWithFormat:
         @"guest stopped at uncovered PC 0x%08x",

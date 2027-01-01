@@ -128,21 +128,23 @@ int main() {
     s.memory()->st32(REQ + 24, a4); s.memory()->st32(REQ + 28, 0);
   };
   auto ipc = [&]() {
-    mmio_write32(0xCD000000, REQ);
-    mmio_write32(0xCD000004, 0x31);  // X1 + IY1 + IY2
+    mmio_write32(0xCD800000, REQ);
+    mmio_write32(0xCD800004, 0x31);  // X1 + IY1 + IY2
     uint32_t r = 0; s.memory()->ld32(REQ + 4, r);
-    mmio_write32(0xCD000004, 0x36);  // W1C Y1/Y2 + IY
+    mmio_write32(0xCD800004, 0x36);  // W1C Y1/Y2 + IY
     return (int32_t)r;
   };
   put_str(STR, "/dev/di");
   put_req(1, 0, STR, 0, 0, 0);
   int32_t di_fd = ipc();
   assert(di_fd > 0);
-  put_req(6, (uint32_t)di_fd, 0xA8, 0, 0, BUF);
+  // m65: 0x70 ReadDiskID (0xA8 is not a DI ioctl), DI success=1.
+  put_req(6, (uint32_t)di_fd, 0x70, 0, 0, BUF);
   s.memory()->st32(REQ + 28, 32);
-  assert(ipc() == 0);
+  assert(ipc() == 1);
   assert(word(BUF) == 0x52454E45u);      // RENE
   assert(word(BUF + 4) == 0x38500000u);  // 8P\0\0, not "8P01"
+  assert(word(BUF + 0x18) == 0x5D1C9EA3u);  // Wii magic
   s.Shutdown();
   std::printf("test_milestone45 ok\n");
   return 0;

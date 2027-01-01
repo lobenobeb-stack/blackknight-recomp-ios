@@ -39,12 +39,13 @@ class IosHle {
   // DI DMA into guest RAM (session: stats + texture invalidation).
   std::function<bool(uint64_t, uint32_t, uint32_t)> di_read;
   IosStats stats;
+  uint32_t last_di_error_ = 0;  // m65 DI probe/RequestError
 
   void Reset() {
     for (auto& kv : fds_) CloseFd(kv.second, false);
     fds_.clear();
     next_fd_ = 1;
-    stats = IosStats{};
+    stats = IosStats{}; last_di_error_ = 0;
   }
   // Service one IPC request struct at guest addr; writes result
   // field and returns it. Called synchronously from the IPC
@@ -243,14 +244,23 @@ class IosHle {
         uint32_t len = Rd(in + 4);
         uint64_t off = (uint64_t)Rd(in + 8) << 2;
         if (len > out_len) len = out_len;
-        return di_read(off, out, len) ? 1 : 2;  // DI success=1
+        if (di_read(off, out, len)) return 1;  // DI success=1
+        // m65 SDK anti-piracy probe: failed unencrypted read sets
+        // drive error 0x0052100 for the following RequestError.
+        if (cmd == 0x8D) last_di_error_ = 0x0052100u;
+        return 2;
       }
-      case 0x70:  // ReadDiskID
+      case 0x70:  // ReadDiskID: full 32-byte disc header (m65:
+        // Wii magic at +0x18 was zeroed, clobbering boot info).
         if (!out || out_len < 32) return 0x80;
         { static const uint8_t kId[8]={'R','E','N','E','8','P',0,0};
           std::vector<uint8_t> b(32,0); std::memcpy(b.data(),kId,8);
+          b[0x18]=0x5D; b[0x19]=0x1C; b[0x1A]=0x9E; b[0x1B]=0xA3;
           mem->write_bytes(out,b.data(),32); }
         return 1;
+      case 0xA4:  // DVDLowReportKey (m65 SDK probe): virtual
+        last_di_error_ = 0x0053100u;  // disc has no keys to report
+        return 2;
       case 0x88:  // GetCoverStatus: cover closed, disc present
         // WiiBrew /dev/di: out<4 -> 0x20 security error;
         // result 2 = disc inserted (DICVR bit1 clear).
@@ -287,29 +297,33 @@ class IosHle {
         if (!out || out_len < 4) return 0x20;
         mem->st32(out, 0x2);
         return 1;
-      case 0xE0:  // RequestError: no error
+      case 0xE0:  // RequestError: last drive error (m65 probe)
+        if (out && out_len >= 4) mem->st32(out, last_di_error_);
+        return 1;
+      case 0x83:  // GetLength
         if (out && out_len >= 4) mem->st32(out, 0);
+        return 1;
+      case 0x85: case 0x86: case 0x89:  // cover interrupt ctl
+      case 0x7E:  // NotifyReset
+      case 0x95: case 0x96:  // status/control register
         return 1;
       case 0x74:  // legacy cover status alias
       case 0x7B:  // DVDLowGetCoverRegister alias
-      case 0x7F:  // DVDLowRequestError: 0 = no error
         if (out && out_len >= 4) mem->st32(out, 0);
-        return kFsOk;
-      case 0x76:  // DVDLowClosePartition
-      case 0x75:  // DVDLowReset
-      case 0x72:  // DVDLowSeek
-      case 0x73:  // DVDLowWaitCoverClose
-      case 0x7C:  // DVDLowStopLaser
-      case 0x78:  // DVDLowSetMaximumRotation
-        return kFsOk;
-      case 0xA8:  // disc id via ioctl form
-      case 0x12: {
-        if (!out || out_len < 8) return kFsInvalid;
-        // Disc number/revision are binary 0/0, not ASCII "01"
-        // (same m43 fix as boot info; this ioctl path was missed).
-        static const uint8_t kDiscId[8] = {'R','E','N','E','8','P',0,0};
-        mem->write_bytes(out, kDiscId, 8);
-        return kFsOk;
+        return 1;  // DI success is 1, not 0 (m65)
+      case 0x7F:  // DVDLowRequestError
+        if (out && out_len >= 4) mem->st32(out, last_di_error_);
+        return 1;
+      case 0x76: case 0x75: case 0x72: case 0x73:
+      case 0x7C: case 0x78:
+        return 1;
+      case 0xA8:  // not a DI ioctl: security error (m65)
+        return 0x20;
+      case 0x12: {  // Inquiry: drive info, zeroed virtual drive
+        if (!out || out_len < 32) return 0x80;
+        std::vector<uint8_t> b(32, 0);
+        mem->write_bytes(out, b.data(), 32);
+        return 1;
       }
       default:
         stats.unknown++;
@@ -567,6 +581,36 @@ class IosHle {
       if (!out.empty() && out.back().addr && out.back().len >= 4)
         mem->st32(out.back().addr, 0);
       return 1;
+    }
+    if (fd->kind == Fd::kEs) {
+      // m65: ES is ioctlv-only (WiiBrew /dev/es). Plain-ioctl
+      // shapes returned success with no output, so title ID /
+      // save home dir were garbage. Write real outputs.
+      stats.es_ioctls++;
+      if (cmd == 0x20) {  // ES_GetTitleID 0-in/1-out u64
+        if (out.empty() || !out[0].addr || out[0].len < 8)
+          return kFsInvalid;
+        mem->st32(out[0].addr, 0x00010000u);
+        mem->st32(out[0].addr + 4, 0x52454E45u);  // RENE
+        return kFsOk;
+      }
+      if (cmd == 0x1D) {  // ES_GetDataDir 1-in/1-out path
+        if (out.empty() || !out[0].addr || out[0].len < 32)
+          return kFsInvalid;
+        static const char kDir[] = "/title/00010000/52454e45/data";
+        std::vector<uint8_t> b(out[0].len, 0);
+        std::memcpy(b.data(), kDir, sizeof(kDir));
+        mem->write_bytes(out[0].addr, b.data(), b.size());
+        return kFsOk;
+      }
+      if (cmd == 0x07) {  // ES_GetDeviceID
+        if (out.empty() || !out[0].addr || out[0].len < 4)
+          return kFsInvalid;
+        mem->st32(out[0].addr, 0x52454E45u);
+        return kFsOk;
+      }
+      stats.unknown++;
+      return kFsInvalid;
     }
     // Fall back to plain ioctl shape for single-vector forms.
     uint32_t in_addr = in.empty() ? 0 : in[0].addr;

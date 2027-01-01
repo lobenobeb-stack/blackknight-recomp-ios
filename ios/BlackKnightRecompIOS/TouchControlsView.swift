@@ -19,10 +19,15 @@ struct TouchControlsView: View {
 
     // Quiet palette: near-black glass, white label, muted gold only
     // for the pressed state.
-    private let glass = Color.black.opacity(0.32)
-    private let rim = Color.white.opacity(0.28)
+    // m65 slight polish, same clean dark-glass style: a touch
+    // lighter glass so the game shows through, softer rim,
+    // pressed crimson with a pale-gold rim ring (below).
+    private let glass = Color.black.opacity(0.27)
+    private let rim = Color.white.opacity(0.24)
     private let pressedFill = Color(red: 0.62, green: 0.08, blue: 0.14)
-        .opacity(0.85)
+        .opacity(0.88)
+    private let pressedRim = Color(red: 0.96, green: 0.85, blue: 0.55)
+        .opacity(0.75)
     // Stick travel; feed() normalises by the same number.
     private let travel: CGFloat = 26
 
@@ -49,21 +54,21 @@ struct TouchControlsView: View {
         GeometryReader { geo in
             ZStack {
                 stick.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? geo.size.width - 72 : 72,
-                              y: geo.size.height - 72)
+                    .position(x: leftHanded ? geo.size.width - 76 : 76,
+                              y: geo.size.height - 76)
                 buttons.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? 72 : geo.size.width - 72,
-                              y: geo.size.height - 72)
-                HStack(spacing: 8) {
+                    .position(x: leftHanded ? 76 : geo.size.width - 76,
+                              y: geo.size.height - 76)
+                HStack(spacing: 10) {
                     shoulder("MINUS")
                     shoulder("SWING")
                     shoulder("PLUS")
                     shoulder("GUARD")
                 }
-                .position(x: geo.size.width / 2, y: 30)
+                .position(x: geo.size.width / 2, y: 38)
                 dpad.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? geo.size.width - 72 : 72,
-                              y: geo.size.height - 172)
+                    .position(x: leftHanded ? geo.size.width - 76 : 76,
+                              y: geo.size.height - 178)
             }
             .opacity(opacity)
         }
@@ -85,7 +90,7 @@ struct TouchControlsView: View {
                 .overlay(Circle().stroke(rim, lineWidth: 1))
                 .frame(width: 88, height: 88)
             Circle()
-                .fill(Color.white.opacity(0.22))
+                .fill(Color.white.opacity(stickOffset == .zero ? 0.20 : 0.30))
                 .overlay(Circle().stroke(rim, lineWidth: 1))
                 .frame(width: 38, height: 38)
                 .offset(stickOffset)
@@ -126,8 +131,9 @@ struct TouchControlsView: View {
             .foregroundColor(.white.opacity(isPressed ? 1 : 0.85))
             .frame(width: 40, height: 40)
             .background(Circle().fill(isPressed ? pressedFill : glass))
-            .overlay(Circle().stroke(rim, lineWidth: 1))
-            .scaleEffect(isPressed ? 0.94 : 1.0)
+            .overlay(Circle().stroke(isPressed ? pressedRim : rim,
+                                     lineWidth: isPressed ? 1.5 : 1))
+            .scaleEffect(isPressed ? 0.93 : 1.0)
             .animation(.easeOut(duration: 0.08), value: isPressed)
             .gesture(pressGesture(label))
     }
@@ -136,12 +142,12 @@ struct TouchControlsView: View {
 
     private var buttons: some View {
         ZStack {
-            faceButton("Y").offset(y: -36)
-            faceButton("X").offset(x: -36)
-            faceButton("B").offset(x: 36)
-            faceButton("A").offset(y: 36)
+            faceButton("Y").offset(y: -38)
+            faceButton("X").offset(x: -38)
+            faceButton("B").offset(x: 38)
+            faceButton("A").offset(y: 38)
         }
-        .frame(width: 112, height: 112)
+        .frame(width: 116, height: 116)
     }
 
     private func faceButton(_ label: String) -> some View {
@@ -151,8 +157,9 @@ struct TouchControlsView: View {
             .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
             .frame(width: 40, height: 40)
             .background(Circle().fill(isPressed ? pressedFill : glass))
-            .overlay(Circle().stroke(rim, lineWidth: 1))
-            .scaleEffect(isPressed ? 0.94 : 1.0)
+            .overlay(Circle().stroke(isPressed ? pressedRim : rim,
+                                     lineWidth: isPressed ? 1.5 : 1))
+            .scaleEffect(isPressed ? 0.93 : 1.0)
             .animation(.easeOut(duration: 0.08), value: isPressed)
             .gesture(pressGesture(label))
     }
@@ -161,28 +168,40 @@ struct TouchControlsView: View {
 
     private func shoulder(_ label: String) -> some View {
         let isPressed = pressed.contains(label)
-        return HStack(spacing: 6) {
-            if label == "SWING" {
-                MedievalIcon(kind: .sword,
-                             color: .white.opacity(0.9))
-                    .frame(width: 13, height: 13)
-            } else if label == "GUARD" {
-                MedievalIcon(kind: .shield,
-                             color: .white.opacity(0.9))
-                    .frame(width: 12, height: 12)
-            }
-            Text(label == "PLUS" ? "+ START"
-                 : label == "MINUS" ? "−" : label)
+        // m65 Gabe: SWING/GUARD are proper round pressable buttons
+        // (icon over label, same dark-glass style), not pill labels.
+        // + START / \u2212 stay quiet pills.
+        if label == "SWING" || label == "GUARD" {
+            return AnyView(
+                VStack(spacing: 2) {
+                    MedievalIcon(kind: label == "SWING" ? .sword : .shield,
+                                 color: .white.opacity(isPressed ? 1 : 0.9))
+                        .frame(width: 16, height: 16)
+                    Text(label)
+                        .font(.system(size: 9, weight: .bold,
+                                      design: .rounded))
+                        .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
+                }
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(isPressed ? pressedFill : glass))
+                .overlay(Circle().stroke(isPressed ? pressedRim : rim,
+                                         lineWidth: isPressed ? 1.5 : 1))
+                .scaleEffect(isPressed ? 0.93 : 1.0)
+                .animation(.easeOut(duration: 0.08), value: isPressed)
+                .gesture(pressGesture(label)))
+        }
+        return AnyView(
+            Text(label == "PLUS" ? "+ START" : "\u2212")
                 .font(MedievalFont.touchShoulder)
                 .foregroundColor(.white.opacity(isPressed ? 1 : 0.9))
-        }
-        .padding(.vertical, 7)
-        .padding(.horizontal, 13)
-        .background(Capsule().fill(isPressed ? pressedFill : glass))
-        .overlay(Capsule().stroke(rim, lineWidth: 1))
-        .scaleEffect(isPressed ? 0.96 : 1.0)
-        .animation(.easeOut(duration: 0.08), value: isPressed)
-        .gesture(pressGesture(label))
+                .padding(.vertical, 7)
+                .padding(.horizontal, 13)
+                .background(Capsule().fill(isPressed ? pressedFill : glass))
+                .overlay(Capsule().stroke(isPressed ? pressedRim : rim,
+                                          lineWidth: isPressed ? 1.5 : 1))
+                .scaleEffect(isPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.08), value: isPressed)
+                .gesture(pressGesture(label)))
     }
 
     private func pressGesture(_ label: String) -> some Gesture {

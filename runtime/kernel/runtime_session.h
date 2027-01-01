@@ -43,8 +43,13 @@ struct SessionConfig {
 };
 struct SessionStats {
   uint64_t frames = 0, presents = 0, guest_steps = 0, uncovered_pcs = 0;
+  // m65 boot diagnostics: entry call started/returned. The guest
+  // main loop normally never returns, so steps stay 0 while it
+  // runs -- entry_started distinguishes that from never dispatched.
+  uint64_t entry_started = 0, entry_returned = 0;
   uint64_t audio_frames_48k = 0, fifo_bytes = 0, input_polls = 0;
   uint64_t fifo_draws = 0, fifo_vertices = 0, fifo_dropped = 0;
+  uint64_t fifo_tail_carried = 0;  // m65 split-command bytes kept
   uint32_t last_uncovered_pc = 0;
   // m33 real-boot diagnostics (counts only).
   uint32_t dol_text_sections = 0, dol_data_sections = 0;
@@ -103,6 +108,7 @@ class RuntimeSession {
     uploaded_textures_.clear();
     texture_hashes_.clear();
     efb_ring_seen_ = 0;
+    fifo_tail_.clear();
     ai_remainder_.clear();
     stats_ = SessionStats{};
     di_err_seen_ = 0;
@@ -163,13 +169,14 @@ class RuntimeSession {
       if (!memory_ || len < 8) return false;
       // Disc header bytes: game+maker, disc number 0, revision 0
       // (not ASCII "01" -- WiiBrew memory map, docs/BOOT_SOURCES.md).
+      // m65: full header incl. Wii magic +0x18 (was zeroed).
+      std::vector<uint8_t> hdr(len, 0);
       static const uint8_t kDiscId[8] = {'R','E','N','E','8','P',0,0};
-      bool ok = memory_->write_bytes(dst, kDiscId, 8);
-      if (ok && len > 8) {
-        std::vector<uint8_t> zero(len - 8, 0);
-        ok = memory_->write_bytes(dst + 8, zero.data(), zero.size());
+      std::memcpy(hdr.data(), kDiscId, 8);
+      if (len >= 0x20) {
+        hdr[0x18]=0x5D; hdr[0x19]=0x1C; hdr[0x1A]=0x9E; hdr[0x1B]=0xA3;
       }
-      return ok;
+      return memory_->write_bytes(dst, hdr.data(), hdr.size());
     };
     // m37 IOS IPC service + PI IRQ + ARAM guest access.
     ios_.mem = memory_.get();
@@ -205,7 +212,13 @@ class RuntimeSession {
     SetPadProvider([this]() { return LivePad(); });
     SetRetraceCount(0);
     // Guest self-clocking retrace while blocked in a generated call.
-    SetGuestClock(true, [this]() { hollywood_.BumpRetrace(); });
+    // m65: flush FIFO before bumping retrace, so a frame the
+    // guest finished writing (<32KiB WGP buffer) is copied/
+    // presented even while the entry call never returns.
+    SetGuestClock(true, [this]() {
+      hollywood_.FlushFifo();
+      hollywood_.BumpRetrace();
+    });
     table_ = &table; ctx_ = CpuContext{}; ctx_.pc = mod.entry_pc;
     stats_.entry_pc = mod.entry_pc;
     ctx_.gpr[1] = 0x817FFF00u;  // MEM1 top stack (16B aligned-ish)
@@ -232,11 +245,31 @@ class RuntimeSession {
   bool SubmitFifo(const uint8_t* data, size_t size) {
     if (!started_ || !data || !size) return false;
     stats_.fifo_bytes += size;
+    // m65 FIFO tail-carry: flush points (32KiB WGP, status poll,
+    // retrace clock) split commands mid-stream. gx_metal reports
+    // fifo_offset = resume point on TRUNCATED/NO_SPACE; retaining
+    // bytes[offset:] for the next chunk keeps the stream in sync
+    // (dropping the tail desynced every following command).
+    std::vector<uint8_t> chunk;
+    const uint8_t* bytes = data;
+    size_t length = size;
+    if (!fifo_tail_.empty()) {
+      chunk = fifo_tail_;
+      chunk.insert(chunk.end(), data, data + size);
+      bytes = chunk.data(); length = chunk.size();
+      fifo_tail_.clear();
+    }
     DrawQueue queue; VertexLoaderStats vst; gx_metal_draw draw{};
-    if (!SubmitFifoChunk(&fifo_state_, data, size, queue, scratch_,
+    if (!SubmitFifoChunk(&fifo_state_, bytes, length, queue, scratch_,
                          transformed_, records_, draw, vst)) {
       stats_.fifo_dropped++;
       return false;
+    }
+    if ((draw.fifo_status == GX_FIFO_TRUNCATED ||
+         draw.fifo_status == GX_FIFO_NO_SPACE) &&
+        draw.fifo_offset < length) {
+      fifo_tail_.assign(bytes + draw.fifo_offset, bytes + length);
+      stats_.fifo_tail_carried += fifo_tail_.size();
     }
     stats_.fifo_draws += queue.size();
     stats_.fifo_vertices += queue.total_vertices();
@@ -323,7 +356,10 @@ class RuntimeSession {
     bool covered = true;
     for (size_t i = 0; i < cfg_.step_budget; i++) {
       uint32_t before = ctx_.pc;
-      if (!StepGuest(ctx_, hle_, *table_)) {
+      stats_.entry_started++;
+      bool stepped = StepGuest(ctx_, hle_, *table_);
+      stats_.entry_returned++;
+      if (!stepped) {
         stats_.uncovered_pcs++; stats_.last_uncovered_pc = ctx_.pc;
         covered = false; break;
       }
@@ -752,6 +788,7 @@ class RuntimeSession {
   uint64_t efb_ring_seen_ = 0;
   uint32_t dol_max_end_ = 0;
   std::vector<uint8_t> ai_remainder_;
+  std::vector<uint8_t> fifo_tail_;  // m65
   IosHle ios_;
   std::vector<gx_vertex> scratch_;
   std::vector<gx_metal_vertex> transformed_;
