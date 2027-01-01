@@ -1,4 +1,4 @@
-# Private build: generated code -> iOS (milestones 22-29)
+# Private build: generated code -> iOS (milestones 22-31)
 
 Generated code and GameData are Gabe's, produced locally from his own
 USA disc (upstream `tools/build_generated.py`: 28819 functions, 277
@@ -69,3 +69,30 @@ Adapter thunk signature, upstream runtime device behaviour, Metal/
 AVAudio/touch on iPhone, title/menu, input/audio/saves, first level,
 FPS/thermals: all unproven until the private IPA runs on Gabe's
 iPhone. Synthetic tests prove wiring only. NOT playable yet.
+
+## Milestones 30-31: hooks/shims + final flow tooling
+
+Generated TUs include `ppc_recomp.h` -> `"ppc_context.h"`. The
+private build puts `runtime/upstream_shim` FIRST on the header
+search path (ios/project.yml), so generated code compiles against
+our compatible shim -- same PPCContext layout/macros/hook decls as
+upstream @497c652, but ld/st helpers translate through the masked
+arena (CanonAddr) instead of upstream's 4 GiB `base[ea]`
+reservation; MMIO traps to `mmio_*`, bad addresses are counted
+faults. `runtime/cpu/upstream_hooks.cpp` defines every extern "C"
+hook generated code references (`ppc_call_indirect`/`ppc_lookup`
+registry -- adapter registers all 28,819 raw functions,
+`ppc_check_irq`, `mmio_read/write8/16/32` over MmioBus,
+`ppc_mfspr/mtspr/mftb/mtmsr/sc/rfi/trap/illegal`,
+`ppc_lswi/stswi/lswx/stswx`, `ppc_fres/frsqrte` host approx,
+`g_ppcIrqPending/g_tasProbe/g_cfgFrameRate`) and all 33 `ovr_*`
+overrides (WPAD/OS/VI seams; counted-unimplemented: guest thread
+fiber context switch, KPADReadCore original call, WPAD motor/
+speaker-stream). `g_ppcRelease/g_ppcDelta/g_ppcDeltaCount` are
+defined by generated `ppc_regions.cpp`, never by hooks (duplicate
+symbol otherwise). Diagnostics: `bkr::GetHookDiagnostics()`.
+Regenerate the adapter after m30 (`--force`) so raw registration
+is emitted. Final flow: `tools/private_build_mac.sh` on a secure
+Mac Gabe controls (never public CI) -> inject ->
+`tools/verify_injection.py --expect-functions 28819` ->
+SideStore; checklist/diagnostics in docs/SIDESTORE_BOOT.md.

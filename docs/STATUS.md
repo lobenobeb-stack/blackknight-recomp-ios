@@ -1,4 +1,4 @@
-# Status — 2026-12-31 (milestone 29: adapter generator fixed for real upstream generated layout; milestones 25-28 pushed 965686e; no ISO importer)
+# Status — 2026-12-31 (milestones 30-31: upstream hooks/shims + private-build/SideStore flow; adapter verified 28819 source=mapping, m29 pushed 63918c0; no ISO importer)
 
 Honest status: **NOT playable. No first-level proof. No iPhone proof.**
 Launcher + runtime skeleton; Play now attempts a real RuntimeSession
@@ -6,6 +6,37 @@ start and reports the honest boot stage on screen (placeholder build
 refuses guest execution). Final playable IPA gates are listed below.
 
 ## Done
+- Milestones 30-31 (final private-build flow; Gabe adapter run
+  verified functions=28819 source=mapping unrecognised=0, m29
+  pushed 63918c0; still NOT playable, no game/generated data here):
+  m30 runtime/upstream_shim/ppc_context.h compatible with generated
+  TUs (upstream @497c652 layout/macros/hook decls, GPL concepts)
+  but ld/st translate via masked arena CanonAddr (MEM1/MEM2
+  aliases, MMIO 0xC8000000 trap, counted faults) instead of 4GiB
+  base[ea]; runtime/cpu/upstream_hooks.{h,cpp} defines all hooks
+  (ppc_call_indirect/lookup registry + import trampoline,
+  ppc_check_irq, mmio_8/16/32 over MmioBus, SPR/timebase/
+  decrementer, mtmsr/sc/rfi/trap/illegal, lswi/stswi/lswx/stswx,
+  fres/frsqrte host approx, g_ppcIrqPending/g_tasProbe/
+  g_cfgFrameRate) and all 33 ovr_* (WPAD/OS/VI; counted gates:
+  fiber context switch, KPAD original, motor/speaker-stream,
+  interpreter RSO fallback, exact fres tables). g_ppcRelease/
+  Delta defined by generated ppc_regions.cpp only. Adapter
+  generator now also emits RegisterPpcFunc for every ctx_base
+  function (regenerate --force). Wired CMake + ios/project.yml
+  (shim-first HEADER_SEARCH_PATHS). Synthetic generated-shaped TU
+  compiles/links/runs against shim+hooks; nm shows 33 ovr_*.
+  m31 tools/private_build_mac.sh (secure Mac only, refuses
+  non-macOS/placeholder/missing generated files/gitignored check,
+  host ctest with generated dir, xcodebuild unsigned, arm64 check,
+  inject+verify), tools/verify_injection.py (structure/manifest/
+  dol-hash/no-disc-image/executable checks, --json diagnostics,
+  counts only), prepare_private_build requires ppc_recomp.h+
+  ppc_regions.cpp and refuses stray ppc_context.h shadowing shim,
+  docs/SIDESTORE_BOOT.md checklist+diagnostics+gates. Bridge
+  milestone 31. Tests: fresh Release ctest 32/32. Swift/Metal/
+  ObjC++ macOS compile still CI-gated/unproven; private compile
+  with real generated set + iPhone boot unproven. NOT playable.
 - Milestone 29 (adapter fix; Gabe's run of m25 generator failed
   'no generated functions recognised' on his real tree:
   generated/ppc_recomp.N.cpp + rene8p/ppc_func_mapping.cpp 866KB +
@@ -351,23 +382,20 @@ refuses guest execution). Final playable IPA gates are listed below.
 - Upstream re-check: HEAD still 497c6526 (2026-11-16), dormant.
 
 ## Not done / remaining gates
-1. Push milestone 29 (25-28 pushed 965686e), then first successful CI run (Codemagic
+1. Push milestones 30-31 (m29 pushed 63918c0), then first successful CI run (Codemagic
    or GitHub Actions Mac, repo public clean code only): unsigned
    IPA + SideStore launcher/self-test/play-stage verification.
    macOS compile of Swift/Metal/ObjC++ unproven until then; fix
    compile errors from that log, do not guess.
-2. On Gabe's PC: rerun tools/generate_adapter.py (m29 fix) against
-   his private generated tree + functions.json + manifest; must
-   report functions=28819 source=mapping entry 0x80006124.
-   Resolve any count/missing-host refusal it reports (counts only).
+2. On Gabe's PC: adapter verified 28819 source=mapping; regenerate
+   with --force after m30 so RegisterPpcFunc raw registration is
+   emitted; must still report functions=28819 source=mapping.
 3. Private build linking generated dir + adapter (private Mac or
    secure CI with the generated dir present, never public CI):
-   prepare_private_build.py spec, xcodebuild unsigned, then
-   inject_private.py GameData/Artwork/manifest on Windows,
-   SideStore install. Generated TUs may need upstream runtime
-   headers/shims (PPCContext layout, guest-base addressing vs
-   masked arena, SPR/timebase, fiber/OS primitives) -- that
-   adaptation is proven only by that private compile+boot.
+   tools/private_build_mac.sh on a secure Mac (hooks/shims m30,
+   verify_injection m31), SideStore install per
+   docs/SIDESTORE_BOOT.md. Proven only by that private
+   compile+boot; counted gates named there.
 4. Adapt upstream runtime (cpu/kernel/hw/Wii-IOS/GX front-end/AX/WPAD)
    under GPL with per-file notices; per-set texcoord FIFO decode done m19,
    indirect packed decode + specular/attenuation done m18

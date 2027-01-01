@@ -327,7 +327,9 @@ def main():
         f"// functions={len(funcs)} entry=0x{entry:08x} ctx={ctx_type} "
         f"source={source}",
         "// NOTE: ppc_recomp.h includes \"ppc_context.h\"; the private",
-        "// build must put upstream runtime/cpu on the include path.",
+        "// build puts runtime/upstream_shim first on the header",
+        "// search path (masked-arena ld/st + hooks, milestone 30),",
+        "// NOT upstream runtime/cpu (4 GiB base[ea] reservation).",
         '#include "cpu/generated_link.h"',
         '#include "cpu/ppc_context_bridge.h"',
     ]
@@ -347,6 +349,16 @@ def main():
             lines.append(f"void {name}({sig});")
         if any(v[3] for v in funcs.values()):
             lines.append("}  // namespace ppc")
+    raw = [pc for pc in sorted(funcs)
+           if funcs[pc][1] == "ctx_base" and funcs[pc][2] == "PPCContext"]
+    if raw:
+        # ppc_call_indirect registry (runtime/cpu/upstream_hooks.cpp).
+        # Declared here so the adapter needs no extra header; the
+        # signature matches bkr::RegisterPpcFunc(uint32_t, PPCFunc).
+        lines += ["namespace bkr {",
+                  "bool RegisterPpcFunc(uint32_t, "
+                  "void (*)(PPCContext&, uint8_t*));",
+                  "}  // namespace bkr"]
     lines += ["namespace bkr {", "namespace {"]
     for pc in sorted(funcs):
         name, kind, _, qual = funcs[pc]
@@ -359,6 +371,10 @@ def main():
     lines += ["void RegisterAll(DispatchTable& t) {"]
     for pc in sorted(funcs):
         lines.append(f"  t.Register(0x{pc:08x}u, &Thunk_{pc:08x});")
+    for pc in raw:
+        name, _, _, qual = funcs[pc]
+        target = f"::ppc::{name}" if qual else f"::{name}"
+        lines.append(f"  RegisterPpcFunc(0x{pc:08x}u, &{target});")
     lines += [
         "}",
         "}  // namespace",

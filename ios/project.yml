@@ -17,6 +17,7 @@ targets:
         excludes:
           - Info.plist
       - path: ../runtime/gx/msl_emitter.cpp
+      - path: ../runtime/cpu/upstream_hooks.cpp
       - path: ../runtime/gx/metal_renderer.mm
       - path: ../runtime/audio/audio_out_ios.mm
       - path: ../runtime/platform/ios/fiber.cpp
@@ -41,7 +42,7 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         DEVELOPMENT_TEAM: ""
         CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/../runtime"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/../runtime/upstream_shim $(SRCROOT)/../runtime"
         SWIFT_OBJC_BRIDGING_HEADER: "BlackKnightRecompIOS/BKRBridge.h"
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
         CLANG_ENABLE_OBJC_ARC: "YES"

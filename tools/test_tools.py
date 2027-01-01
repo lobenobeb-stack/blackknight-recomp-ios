@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory() as td:
     (td / "main.dol").write_bytes(bytes(dol))
     gen = td / "generated"; gen.mkdir()
     (gen / "gen_000.cpp").write_text("// synthetic\n")
+    (gen / "ppc_recomp.h").write_text("#pragma once\n")
+    (gen / "ppc_regions.cpp").write_text("// synthetic\n")
     (gen / "generated_adapter.cpp").write_text("// synthetic adapter\n")
     (td / "functions.json").write_text(json.dumps([{"pc": 1}, {"pc": 2}]))
     man_out = td / "priv/manifest.json"
@@ -199,7 +201,7 @@ with tempfile.TemporaryDirectory() as td:
         assert r.returncode == 0, r.stderr
         main = td / "main.cpp"
         main.write_text(
-            '#include "cpu/generated_link.h"\n#include "cpu/ppc_context_bridge.h"\n#include <cassert>\n'
+            '#include "cpu/generated_link.h"\n#include "cpu/ppc_context_bridge.h"\n#include "cpu/upstream_hooks.h"\n#include <cassert>\n'
             "int main(){ const bkr::GeneratedModule& m="
             "bkr::GeneratedModuleInfo(); assert(!m.placeholder);"
             "assert(m.function_count==3 && m.entry_pc==0x80006124);"
@@ -211,6 +213,7 @@ with tempfile.TemporaryDirectory() as td:
             "assert(c.cr==0x80000000u && c.xer==(1u<<29));"
             "c.pc=0x80004000; assert(t.Call(c) && c.gpr[4]==0xAA);"
             "c.pc=0x80005000; assert(t.Call(c) && c.gpr[5]==7);"
+            "assert(bkr::PpcFuncCount()==3);"
             "return 0; }\n")
         exe = td / "adapter_test"
         r = subprocess.run(
@@ -218,6 +221,7 @@ with tempfile.TemporaryDirectory() as td:
              "-I", str(gen), str(main),
              str(gen / "generated_adapter.cpp"),
              str(gen / "ppc_recomp.0.cpp"), str(gen / "ovr.cpp"),
+             str(root.parent / "runtime/cpu/upstream_hooks.cpp"),
              "-o", str(exe)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         r = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -257,3 +261,63 @@ with tempfile.TemporaryDirectory() as td:
     assert rep["functions"] == 2 and rep["source"] == "discovery"
     assert rep["kinds"] == {"ctx": 1, "ctx_base": 1}
 print("test_tools adapter ok")
+
+# --- m31: verify_injection + private-build spec refusals ---
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    # Reuse injection flow to make a valid private IPA, then verify.
+    ipa = td / "clean.ipa"
+    with zipfile.ZipFile(ipa, "w") as z:
+        z.writestr("Payload/Test.app/Test", b"\xcf\xfa\xed\xfe" + b"x" * 64)
+        import plistlib as _pl
+        z.writestr("Payload/Test.app/Info.plist", _pl.dumps(
+            {"CFBundleIdentifier": "com.gabe.blackknightrecomp",
+             "CFBundleExecutable": "Test"}))
+    priv = td / "priv"; (priv / "GameData").mkdir(parents=True)
+    (priv / "Artwork").mkdir()
+    dol = b"SYNTHETIC-DOL"; (priv / "GameData/main.dol").write_bytes(dol)
+    (priv / "Artwork/background.jpg").write_bytes(b"jpg")
+    man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
+           "function_count": 28819, "placeholder": False,
+           "dol_sha256": hashlib.sha256(dol).hexdigest(),
+           "generated_sha256": "b" * 64}
+    (priv / "manifest.json").write_text(json.dumps(man))
+    out = td / "private.ipa"
+    r = subprocess.run([sys.executable, str(root / "inject_private.py"),
+                        "--ipa", str(ipa), "--private-dir", str(priv),
+                        "--out", str(out)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    cmd = [sys.executable, str(root / "verify_injection.py"),
+           "--ipa", str(out), "--manifest", str(priv / "manifest.json"),
+           "--expect-functions", "28819", "--json"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr + r.stdout
+    diag = json.loads(r.stdout)
+    assert diag["ok"] and diag["function_count"] == 28819
+    assert diag["gamedata_files"] == 1 and diag["artwork"] is True
+    assert "SYNTHETIC" not in r.stdout
+    # Clean (uninjected) IPA and wrong expected count refuse.
+    r = subprocess.run(cmd[:3] + [str(ipa)] + cmd[4:],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    r = subprocess.run(cmd[:-3] + ["--expect-functions", "3", "--json"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and json.loads(r.stdout)["errors"]
+    # prepare_private_build: missing ppc_regions / stray shim shadow.
+    gen = td / "generated"; gen.mkdir()
+    (gen / "generated_adapter.cpp").write_text("// synthetic\n")
+    (gen / "ppc_recomp.h").write_text("#pragma once\n")
+    spec = [sys.executable, str(root / "prepare_private_build.py"),
+            "--generated-dir", str(gen),
+            "--manifest", str(priv / "manifest.json"),
+            "--out", str(td / "p.yml")]
+    r = subprocess.run(spec, capture_output=True, text=True)
+    assert r.returncode != 0 and "ppc_regions" in r.stderr
+    (gen / "ppc_regions.cpp").write_text("// synthetic\n")
+    (gen / "ppc_context.h").write_text("#pragma once\n")
+    r = subprocess.run(spec, capture_output=True, text=True)
+    assert r.returncode != 0 and "shadow" in r.stderr
+    (gen / "ppc_context.h").unlink()
+    r = subprocess.run(spec, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+print("test_tools verify/private ok")

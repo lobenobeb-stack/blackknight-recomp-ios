@@ -42,7 +42,8 @@ for mm in list((root / "ios").rglob("*.mm")) + list((root / "runtime").rglob("*.
     chk(text.count("{") == text.count("}"), f"{mm.name}: brace imbalance")
 # m28: adapter generator + play wiring present, no private adapter in repo
 for tool in ("generate_adapter.py", "make_manifest.py",
-             "prepare_private_build.py", "inject_private.py"):
+             "prepare_private_build.py", "inject_private.py",
+             "verify_injection.py", "private_build_mac.sh"):
     chk((root / "tools" / tool).exists(), f"tools/{tool} missing")
 chk(not list(root.rglob("generated_adapter.cpp")),
     "generated_adapter.cpp must never be in repo (private)")
@@ -53,8 +54,20 @@ for sym in ("attachLayer", "tickPlayFrame", "setTouchA",
     chk(sym in bridge_mm, f"BKRBridge.mm missing {sym}")
 for hdr in ("runtime/cpu/ppc_context_bridge.h",
             "runtime/input/controller_pad.h",
-            "runtime/ios/save_container.h"):
+            "runtime/ios/save_container.h",
+            "runtime/upstream_shim/ppc_context.h",
+            "runtime/cpu/upstream_hooks.h",
+            "runtime/cpu/upstream_hooks.cpp",
+            "docs/SIDESTORE_BOOT.md"):
     chk((root / hdr).exists(), f"{hdr} missing")
+# m30/m31: shim-first header path + hooks in app target, no public
+# CI private build, boot checklist present.
+chk("upstream_shim" in yml and "upstream_hooks.cpp" in yml,
+    "project.yml shim/hooks wiring missing")
+for ci in (".github/workflows/ios.yml", "codemagic.yaml"):
+    chk("private_build_mac" not in (root / ci).read_text(),
+        f"{ci}: private build must never run in public CI")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 print("static_check ok")
+

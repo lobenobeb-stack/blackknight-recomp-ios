@@ -36,6 +36,20 @@ def main():
         return fail("generated_adapter.cpp missing in generated dir "
                     "(private TU defining GeneratedDispatch/"
                     "GeneratedModuleInfo; see docs/PRIVATE_BUILD.md)")
+    # m30/m31: real upstream layout. ppc_recomp.h includes
+    # "ppc_context.h" -> runtime/upstream_shim must precede any
+    # upstream runtime/cpu on the search path (project.yml already
+    # puts upstream_shim first; the generated dir itself must not
+    # contain a stray ppc_context.h shadowing the shim).
+    for name in ("ppc_recomp.h", "ppc_regions.cpp"):
+        if not (gen / name).is_file():
+            return fail(f"{name} missing in generated dir "
+                        "(rerun upstream build_generated.py)")
+    if (gen / "ppc_context.h").is_file():
+        return fail("generated dir contains ppc_context.h, which "
+                    "would shadow runtime/upstream_shim/ppc_context.h "
+                    "(masked-arena ld/st); remove it from the "
+                    "generated dir copy used for the private build")
     if not man_p.is_file(): return fail("manifest.json not found")
     man = json.loads(man_p.read_text())
     if man.get("game_id") != "RENE8P": return fail("game_id must be RENE8P")
@@ -55,7 +69,8 @@ def main():
     out.write_text(spec)
     print(f"OK private spec written: {out} generated_cpp={len(cpps)} "
           f"functions={man['function_count']} (contents not printed)")
-    print("Next: cd ios && xcodegen generate --spec project.private.yml")
+    print("Next: tools/private_build_mac.sh <generated-dir> "
+          "<private-dir>  (secure Mac only, never public CI)")
     print(f"CMake host check: cmake -S . -B build-private "
           f"-DBKR_GENERATED_DIR={gen}")
     return 0
