@@ -181,7 +181,10 @@ int main() {
   s.memory()->st32(BUF + 12, 4);
   put_req(REQ, 7, (uint32_t)fs_fd, 12, 1, 2, BUF);
   assert(ipc(REQ) == 0);
-  assert(s.memory()->ld32(BUF + 0x100, v) && v == 8);  // usage bytes
+  // m55: GetUsage outputs clusters/inodes, not bytes/files:
+  // one 8-byte save = 1 cluster, 1 inode.
+  assert(s.memory()->ld32(BUF + 0x100, v) && v == 1);
+  assert(s.memory()->ld32(BUF + 0x200, v) && v == 1);
   // ES title id + unknown device.
   put_str(STR, "/dev/es");
   put_req(REQ, 1, 0, STR, 0, 0, 0);

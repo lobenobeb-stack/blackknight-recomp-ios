@@ -100,6 +100,17 @@ class SaveContainer {
     return IsSafeSaveName(name) &&
            std::filesystem::exists(std::filesystem::path(dir_) / name);
   }
+  // m55 ISFS_Rename: never overwrites an existing save; caller
+  // (IosHle) maps missing/existing to ISFS error codes first.
+  bool Rename(const std::string& old_name, const std::string& new_name) {
+    if (!IsSafeSaveName(old_name) || !IsSafeSaveName(new_name))
+      return false;
+    if (!Exists(old_name) || Exists(new_name)) return false;
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::path(dir_) / old_name,
+                            std::filesystem::path(dir_) / new_name, ec);
+    return !ec && Exists(new_name);
+  }
   bool Remove(const std::string& name) {
     if (!IsSafeSaveName(name)) return false;
     std::error_code ec;

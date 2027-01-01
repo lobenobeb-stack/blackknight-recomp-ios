@@ -33,3 +33,8 @@ DolphiniOS (GPL-2.0-or-later); see docs/BOOT_SOURCES.md. Patterns
 and documented hardware values only -- no code copied from those
 projects in this milestone. Credit to yunophilia, the Dolphin and
 DolphiniOS teams, and WiiBrew contributors.
+
+Milestone 55 ISFS ioctl layouts were taken from the public WiiBrew
+/dev/fs documentation and libogc isfs attr-struct layout
+(documentation only, no code copied). Credit to WiiBrew
+contributors and the libogc team.

@@ -76,3 +76,15 @@ while guest blocks, FIFO not flushed on CP/PE/PI status poll
 AX/DSP mailbox exactness, KPAD filtering and interpreter/RSO
 fallback remain counted gates, not faked. Honest gate unchanged:
 private Mac build linking the 28,819 generated functions.
+
+## Milestone 55 ISFS fixes
+
+WiiBrew `/dev/fs` documentation (https://wiibrew.org/wiki//dev/fs)
+and the libogc `isfs.c` attr-struct layout informed milestone 55:
+CreateDir/SetAttr/CreateFile take the attr struct (owner u32,
+group u16, filename[64] at +6, perms +70..72, attributes +73),
+GetAttr returns that struct, GetStats(2) is 7 u32 cluster/inode
+counts, Rename(8) is two 64-byte paths, GetFileStats(11) is
+file-size + seek-position on the open file fd, and GetUsage(12)
+reports used clusters/inodes. Documentation/layout only, no code
+copied. Credit to WiiBrew contributors and the libogc team.

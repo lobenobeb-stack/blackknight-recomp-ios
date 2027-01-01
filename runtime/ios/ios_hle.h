@@ -6,7 +6,7 @@
 // services synchronous IPC requests from guest RAM:
 //   cmd 1 open, 2 close, 3 read, 4 write, 5 seek, 6 ioctl, 7 ioctlv
 //   request: +0 cmd, +4 result, +8 fd, +12 args (WiiBrew IPC)
-// Devices: /dev/di (DVDLowRead 0x71/0x77, cover/status/error,
+// Devices: /dev/di (DVDLowRead 0x71/0x8D, cover/status/error,
 // partition open, disc id), /dev/fs (ISFS over the NAND save
 // container: title data dir read/write/create/delete/readdir/
 // getusage; disc files are NOT served here -- DVD goes via DI/FST),
@@ -216,7 +216,8 @@ class IosHle {
     Fd* fd = Get(id);
     if (!fd) return kFsInvalid;
     if (fd->kind == Fd::kDi) return DiIoctl(cmd, in, in_len, out, out_len);
-    if (fd->kind == Fd::kFs) return FsIoctl(cmd, in, in_len, out, out_len);
+    if (fd->kind == Fd::kFs || fd->kind == Fd::kSave)
+      return FsIoctl(fd, cmd, in, in_len, out, out_len);
     if (fd->kind == Fd::kEs) {
       stats.es_ioctls++;
       if (cmd == 0x0B && out && out_len >= 8) {  // ES_GetTitleID
@@ -286,15 +287,90 @@ class IosHle {
         return kFsInvalid;
     }
   }
-  // ISFS ioctl numbers (libogc): 1 format, 2 getstats, 3 createdir,
-  // 4 readdir, 5 setattr, 6 getattr, 7 delete, 8 rename,
-  // 9 createfile, 12 getusage (ioctlv form).
-  int32_t FsIoctl(uint32_t cmd, uint32_t in, uint32_t in_len,
+  // ISFS ioctl numbers (WiiBrew /dev/fs, libogc isfs.c):
+  // 1 format, 2 getstats, 3 createdir, 4 readdir, 5 setattr,
+  // 6 getattr, 7 delete, 8 rename, 9 createfile, 11 getfilestats,
+  // 12 getusage (ioctlv form, below).
+  // m55 root cause: CreateDir/SetAttr/CreateFile input is NOT a
+  // bare path -- it is the attr struct {u32 owner, u16 group,
+  // char filename[64], u8 owner/group/other perms, u8 attributes,
+  // pad[2]} (0x4A/0x4C bytes), so the filename lives at +6.
+  // Reading the path at +0 turned real SDK calls into garbage
+  // paths that failed access checks before save creation. GetAttr
+  // input IS a bare 64-byte filename at +0, output is that same
+  // attr struct (filename +6, perms +70..72, attributes +73).
+  struct FsAttr {
+    uint32_t owner = 0x52454E45u;  // title low word "RENE"
+    uint16_t group = 0;
+    uint8_t owner_perm = 3, group_perm = 3, other_perm = 3;
+    uint8_t attributes = 0;
+  };
+  std::map<std::string, FsAttr> attrs_;  // by save name / dir path
+  static constexpr uint32_t kFsClusterBytes = 16384;
+  static uint64_t FsClustersFor(uint64_t bytes) {
+    return (bytes + kFsClusterBytes - 1) / kFsClusterBytes;
+  }
+  // Container quota expressed in ISFS units (honest model: the
+  // save container caps total bytes; one inode per cluster cap).
+  uint64_t FsUsedClusters() const {
+    uint64_t used = 0;
+    if (saves)
+      for (auto& e : saves->List()) used += FsClustersFor(e.bytes);
+    return used;
+  }
+  bool ParseAttrInput(uint32_t in, uint32_t in_len, FsAttr& attr,
+                      std::string& path) const {
+    if (!in || in_len < 74) return false;  // 0x4A attr struct
+    attr.owner = Rd(in);
+    uint16_t group = 0;
+    if (mem) mem->ld16(in + 4, group);
+    attr.group = group;
+    path = ReadString(in + 6, 64);
+    uint8_t b = 0;
+    if (mem && mem->ld8(in + 70, b)) attr.owner_perm = b;
+    if (mem && mem->ld8(in + 71, b)) attr.group_perm = b;
+    if (mem && mem->ld8(in + 72, b)) attr.other_perm = b;
+    if (mem && mem->ld8(in + 73, b)) attr.attributes = b;
+    return !path.empty();
+  }
+  int32_t FsIoctl(Fd* fd, uint32_t cmd, uint32_t in, uint32_t in_len,
                   uint32_t out, uint32_t out_len) {
+    // GetFileStats is issued on the open file fd, not /dev/fs.
+    if (cmd == 11) {
+      if (!fd || fd->kind != Fd::kSave) return kFsAccess;
+      if (!out || out_len < 8) return kFsInvalid;
+      mem->st32(out, (uint32_t)fd->buffer.size());
+      mem->st32(out + 4, (uint32_t)fd->pos);
+      return kFsOk;
+    }
+    if (!fd || fd->kind != Fd::kFs) return kFsAccess;
     std::string path = in ? ReadString(in, 128) : "";
     switch (cmd) {
-      case 3:  // CreateDir: save dir always exists in container
-        return IsSaveDirPath(path) ? kFsExists : kFsAccess;
+      case 2: {  // GetStats: 7 u32 (WiiBrew /dev/fs)
+        if (!out || out_len < 28) return kFsInvalid;
+        uint64_t used_clusters = FsUsedClusters();
+        uint64_t total_clusters =
+            SaveContainer::kMaxTotalBytes / kFsClusterBytes;
+        uint64_t used_inodes = saves ? saves->List().size() : 0;
+        uint32_t vals[7] = {
+            kFsClusterBytes,
+            (uint32_t)(total_clusters > used_clusters
+                           ? total_clusters - used_clusters : 0),
+            (uint32_t)used_clusters,
+            0,  // bad clusters: container has none
+            0,  // reserved clusters
+            (uint32_t)(total_clusters > used_inodes
+                           ? total_clusters - used_inodes : 0),
+            (uint32_t)used_inodes};
+        for (int i = 0; i < 7; i++) mem->st32(out + 4 * i, vals[i]);
+        return kFsOk;
+      }
+      case 3: {  // CreateDir: attr struct, filename at +6
+        FsAttr attr; std::string dir;
+        if (!ParseAttrInput(in, in_len, attr, dir)) return kFsInvalid;
+        // Save dir always exists in the container model.
+        return IsSaveDirPath(dir) ? kFsExists : kFsAccess;
+      }
       case 4: {  // ReadDir (ioctl form): names into out
         if (!IsSaveDirPath(path)) return kFsNotFound;
         std::vector<std::string> names;
@@ -306,36 +382,92 @@ class IosHle {
         if (out && out_len) mem->write_bytes(out, buf.data(), out_len);
         return r;
       }
-      case 6: {  // GetAttr
-        std::string name = SaveNameForPath(path);
-        if (name.empty() || !saves || !saves->Exists(name))
-          return kFsNotFound;
-        if (out && out_len >= 0x40) {
-          std::vector<uint8_t> attr(0x40, 0);
-          std::memcpy(attr.data() + 12, name.data(),
-                      std::min<size_t>(name.size(), 63));
-          mem->write_bytes(out, attr.data(), 0x40);
+      case 5: {  // SetAttr: attr struct, filename at +6
+        FsAttr attr; std::string target;
+        if (!ParseAttrInput(in, in_len, attr, target))
+          return kFsInvalid;
+        if (IsSaveDirPath(target)) {
+          attrs_[target] = attr;
+          return kFsOk;
         }
+        std::string name = SaveNameForPath(target);
+        if (name.empty() || !saves) return kFsAccess;
+        if (!saves->Exists(name)) return kFsNotFound;
+        attrs_[name] = attr;
         return kFsOk;
       }
-      case 7: {  // Delete
+      case 6: {  // GetAttr: in filename +0, out attr struct
+        if (!out || out_len < 74) return kFsInvalid;
+        bool is_dir = IsSaveDirPath(path);
+        std::string name = SaveNameForPath(path);
+        if (!is_dir && (name.empty() || !saves || !saves->Exists(name)))
+          return kFsNotFound;
+        FsAttr attr;
+        auto it = attrs_.find(is_dir ? path : name);
+        if (it != attrs_.end()) attr = it->second;
+        std::vector<uint8_t> buf(76, 0);
+        buf[0] = attr.owner >> 24; buf[1] = attr.owner >> 16;
+        buf[2] = attr.owner >> 8;  buf[3] = attr.owner;
+        buf[4] = attr.group >> 8;  buf[5] = attr.group;
+        std::memcpy(buf.data() + 6, path.data(),
+                    std::min<size_t>(path.size(), 63));
+        buf[70] = attr.owner_perm;
+        buf[71] = attr.group_perm;
+        buf[72] = attr.other_perm;
+        buf[73] = attr.attributes;
+        mem->write_bytes(out, buf.data(),
+                         std::min<uint32_t>(out_len, 76));
+        return kFsOk;
+      }
+      case 7: {  // Delete: bare 64-byte filename at +0
         std::string name = SaveNameForPath(path);
         if (name.empty() || !saves) return kFsAccess;
-        return saves->Remove(name) ? kFsOk : kFsNotFound;
+        if (!saves->Remove(name)) return kFsNotFound;
+        attrs_.erase(name);
+        return kFsOk;
       }
-      case 9: {  // CreateFile
-        std::string name = SaveNameForPath(path);
+      case 8: {  // Rename: two 64-byte paths (src +0, dst +64)
+        if (!in || in_len < 128) return kFsInvalid;
+        std::string src = ReadString(in, 64);
+        std::string dst = ReadString(in + 64, 64);
+        std::string old_name = SaveNameForPath(src);
+        std::string new_name = SaveNameForPath(dst);
+        if (old_name.empty() || new_name.empty() || !saves)
+          return kFsAccess;
+        if (!saves->Exists(old_name)) return kFsNotFound;
+        if (saves->Exists(new_name)) return kFsExists;
+        if (!saves->Rename(old_name, new_name)) return kFsAccess;
+        auto it = attrs_.find(old_name);
+        if (it != attrs_.end()) {
+          attrs_[new_name] = it->second;
+          attrs_.erase(it);
+        }
+        // Open fds follow the file, so a later close flush writes
+        // the new name instead of resurrecting the old one.
+        for (auto& kv : fds_)
+          if (kv.second.kind == Fd::kSave &&
+              kv.second.save_name == old_name)
+            kv.second.save_name = new_name;
+        return kFsOk;
+      }
+      case 9: {  // CreateFile: attr struct, filename at +6;
+                 // owner/group fields unused per WiiBrew
+        FsAttr attr; std::string target;
+        if (!ParseAttrInput(in, in_len, attr, target))
+          return kFsInvalid;
+        std::string name = SaveNameForPath(target);
         if (name.empty() || !saves) return kFsAccess;
         if (saves->Exists(name)) return kFsExists;
-        return saves->Write(name, nullptr, 0) ? kFsOk : kFsNoSpace;
+        if (!saves->Write(name, nullptr, 0)) return kFsNoSpace;
+        attr.owner = FsAttr{}.owner;
+        attr.group = FsAttr{}.group;
+        attrs_[name] = attr;
+        return kFsOk;
       }
-      case 5:  // SetAttr: accepted, container has no attr model
-        return SaveNameForPath(path).empty() ? kFsAccess : kFsOk;
       default:
         stats.unknown++;
         return kFsInvalid;
     }
-    (void)in_len;
   }
   int32_t Ioctlv(int id, uint32_t cmd, uint32_t in_count,
                  uint32_t out_count, uint32_t vec) {
@@ -372,12 +504,24 @@ class IosHle {
       return r;
     }
     if (fd->kind == Fd::kFs && cmd == 12) {  // ISFS_GetUsage ioctlv
+      // m55: outputs are used CLUSTERS (ceil(bytes/16384) per
+      // file) and used INODES (file count), not bytes/files --
+      // reporting bytes made the guest think the NAND was full.
       if (!ValidGetUsageVectors(in_count, out_count)) return kFsInvalid;
-      uint64_t bytes = 0, files = 0;
-      if (saves)
-        for (auto& e : saves->List()) { bytes += e.bytes; files++; }
-      if (out[0].addr) mem->st32(out[0].addr, (uint32_t)bytes);
-      if (out[1].addr) mem->st32(out[1].addr, (uint32_t)files);
+      std::string path = in[0].addr ? ReadString(in[0].addr, 128) : "";
+      uint64_t clusters = 0, inodes = 0;
+      if (IsSaveDirPath(path)) {
+        clusters = FsUsedClusters();
+        inodes = saves ? saves->List().size() : 0;
+      } else {
+        std::string name = SaveNameForPath(path);
+        if (name.empty() || !saves || !saves->Exists(name))
+          return kFsNotFound;
+        clusters = FsClustersFor(saves->FileBytes(name));
+        inodes = 1;
+      }
+      if (out[0].addr) mem->st32(out[0].addr, (uint32_t)clusters);
+      if (out[1].addr) mem->st32(out[1].addr, (uint32_t)inodes);
       return kFsOk;
     }
     // Fall back to plain ioctl shape for single-vector forms.
