@@ -25,7 +25,7 @@
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS spike (milestone 28). Region %s. "
+      @"BlackKnightRecomp iOS spike (milestone 29). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
       bkr::kGameId, bkr::GeneratedDispatch().size()];

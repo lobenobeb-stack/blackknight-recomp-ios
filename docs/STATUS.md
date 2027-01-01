@@ -1,4 +1,4 @@
-# Status — 2026-12-31 (milestones 25-28: private adapter generator, GX present wiring, save/input merge, play-session bridge; no ISO importer)
+# Status — 2026-12-31 (milestone 29: adapter generator fixed for real upstream generated layout; milestones 25-28 pushed 965686e; no ISO importer)
 
 Honest status: **NOT playable. No first-level proof. No iPhone proof.**
 Launcher + runtime skeleton; Play now attempts a real RuntimeSession
@@ -6,6 +6,43 @@ start and reports the honest boot stage on screen (placeholder build
 refuses guest execution). Final playable IPA gates are listed below.
 
 ## Done
+- Milestone 29 (adapter fix; Gabe's run of m25 generator failed
+  'no generated functions recognised' on his real tree:
+  generated/ppc_recomp.N.cpp + rene8p/ppc_func_mapping.cpp 866KB +
+  rene8p/ppc_symbols.h 10KB; still NOT playable, no game/generated
+  data pulled or uploaded here). Root cause, verified against
+  public upstream tools/recomp.py + runtime/cpu/ppc_context.h
+  (GPL-2.0-only, concepts only): upstream emits
+  PPC_GEN_FUNC(fn_<8-hex PC>) in namespace ppc (not void/PPC_FUNC
+  shapes m25 recognised), fn_X_impl originals + PPC_FORCEINLINE
+  fn_X forwarders to ovr_* for overridden functions,
+  PPC_EXTERN_FUNC(ovr_*) decls, authoritative dispatch in
+  rene8p/ppc_func_mapping.cpp FuncMappings[] {0xPC, fn_X},
+  ppc_symbols.h #define SYM_<name> 0xPC (addresses only), and
+  analyze.py functions.json [{start,end,name}] (name = disc
+  symbol, not host name). tools/generate_adapter.py rewritten:
+  mapping parsed first/authoritative, symbols + functions.json
+  starts cross-checked/counted, PPC_GEN_FUNC/_impl/ovr_* handled
+  (impls/overrides never registered), missing mapping hosts and
+  unmapped decls refused with counts only, thunks call
+  ::ppc::fn_X via bridge, legacy discovery fallback kept.
+  runtime/cpu/ppc_context_bridge.h fixed for real upstream
+  PPCContext (f[32] PPCFPR f64/ps1 union, cr[32] byte-per-bit,
+  xer_so/ov/ca/bc split, no pc -- m25 double->PPCFPR and
+  uint32->cr[32] assignments could not compile); CpuContext
+  cr/xer PPC bit numbering, pc left unchanged (no pc upstream).
+  Tests: ctest 31/31; test_tools synthetic upstream-layout tree
+  (mapping/symbols/impl/override) adapter compiles+links+runs,
+  legacy fallback, missing-host refusal; test_milestone25
+  upstream-shape conversion; synthetic 28819-entry mapping tree
+  generates in ~0.3s (not committed). Next on Gabe's PC: rerun
+  generate_adapter.py (same command; --force not needed, no
+  adapter was written) -- must report functions=28819
+  source=mapping. Private-compile gates remain: ppc_recomp.h
+  includes ppc_context.h (upstream runtime/cpu include path),
+  generated TUs reference upstream runtime hooks
+  (ppc_call_indirect/mmio_*/ovr_*/g_ppcRelease...), guest-base
+  addressing vs masked arena. Milestone 29 local only, not pushed.
 - Milestones 25-28 (this run; Gabe wants final product. Facts: his
   generated code private on Windows, 28819 functions, manifest entry
   0x80006124 placeholder false; 22-24 pushed 19d144c; still NOT
@@ -314,15 +351,15 @@ refuses guest execution). Final playable IPA gates are listed below.
 - Upstream re-check: HEAD still 497c6526 (2026-11-16), dormant.
 
 ## Not done / remaining gates
-1. Push milestones 25-28, then first successful CI run (Codemagic
+1. Push milestone 29 (25-28 pushed 965686e), then first successful CI run (Codemagic
    or GitHub Actions Mac, repo public clean code only): unsigned
    IPA + SideStore launcher/self-test/play-stage verification.
    macOS compile of Swift/Metal/ObjC++ unproven until then; fix
    compile errors from that log, do not guess.
-2. On Gabe's PC: run tools/generate_adapter.py against his private
-   generated tree + functions.json + manifest (must discover
-   exactly 28819, entry 0x80006124); resolve any unrecognised
-   signature shapes it reports (counts only) in the generator.
+2. On Gabe's PC: rerun tools/generate_adapter.py (m29 fix) against
+   his private generated tree + functions.json + manifest; must
+   report functions=28819 source=mapping entry 0x80006124.
+   Resolve any count/missing-host refusal it reports (counts only).
 3. Private build linking generated dir + adapter (private Mac or
    secure CI with the generated dir present, never public CI):
    prepare_private_build.py spec, xcodebuild unsigned, then

@@ -1,4 +1,15 @@
-// PPC context bridge (milestone 25). GPL-2.0-only.
+// PPC context bridge (milestone 25; upstream layout fixed m29).
+// Real upstream PPCContext (runtime/cpu/ppc_context.h, GPL-2.0-only,
+// read 2026-12-31): r[32], f[32] PPCFPR union {f64/u64, ps1},
+// lr, ctr, cr[32] one byte per CR bit ([4n]=LT [4n+1]=GT [4n+2]=EQ
+// [4n+3]=SO), xer_so/xer_ov/xer_ca/xer_bc bytes, NO pc field.
+// The m25 bridge assigned double->PPCFPR and uint32->cr[32], which
+// cannot compile against that layout; detection below handles both
+// the upstream shape and plain synthetic shapes. CpuContext.cr/xer
+// use PPC register bit numbering (CR bit i = 1u<<(31-i); XER SO/OV/
+// CA = bits 0/1/2, byte count = low 8 bits). No pc upstream means
+// c.pc is left unchanged by a generated call (return/yield semantics
+// are a runtime-session gate, not invented here).
 // The private generated_adapter.cpp (emitted locally by
 // tools/generate_adapter.py from Gabe's own generated tree, never
 // committed/uploaded) is the only TU that knows the generated
@@ -64,6 +75,27 @@ template <typename T, typename = void> struct HasXer : std::false_type {};
 template <typename T>
 struct HasXer<T, std::void_t<decltype(std::declval<T&>().xer)>>
     : std::true_type {};
+// Upstream shapes: f[i].f64 (PPCFPR union), cr[i] byte-per-bit,
+// split xer_* fields.
+template <typename T, typename = void> struct HasF64 : std::false_type {};
+template <typename T>
+struct HasF64<T, std::void_t<decltype(std::declval<T&>().f[0].f64)>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasPs1 : std::false_type {};
+template <typename T>
+struct HasPs1<T, std::void_t<decltype(std::declval<T&>().f[0].ps1)>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasCrArray : std::false_type {};
+template <typename T>
+struct HasCrArray<T, std::void_t<decltype(std::declval<T&>().cr[0])>>
+    : std::true_type {};
+template <typename T, typename = void> struct HasXerParts : std::false_type {};
+template <typename T>
+struct HasXerParts<T, std::void_t<decltype(std::declval<T&>().xer_so),
+                                  decltype(std::declval<T&>().xer_ov),
+                                  decltype(std::declval<T&>().xer_ca),
+                                  decltype(std::declval<T&>().xer_bc)>>
+    : std::true_type {};
 }  // namespace detail
 
 // Which register groups a context type carries (adapter diagnostics).
@@ -76,7 +108,7 @@ inline uint32_t PpcContextCoverage() {
   if (detail::HasLr<T>::value) m |= 8;
   if (detail::HasCtr<T>::value) m |= 16;
   if (detail::HasCr<T>::value) m |= 32;
-  if (detail::HasXer<T>::value) m |= 64;
+  if (detail::HasXer<T>::value || detail::HasXerParts<T>::value) m |= 64;
   return m;
 }
 
@@ -88,7 +120,12 @@ inline T ToPpcContext(const CpuContext& c) {
   } else if constexpr (detail::HasGpr<T>::value) {
     for (int i = 0; i < 32; i++) t.gpr[i] = c.gpr[i];
   }
-  if constexpr (detail::HasF<T>::value) {
+  if constexpr (detail::HasF64<T>::value) {
+    for (int i = 0; i < 32; i++) {
+      t.f[i].f64 = c.fpr[i];
+      if constexpr (detail::HasPs1<T>::value) t.f[i].ps1 = c.fpr[i];
+    }
+  } else if constexpr (detail::HasF<T>::value) {
     for (int i = 0; i < 32; i++) t.f[i] = c.fpr[i];
   } else if constexpr (detail::HasFpr<T>::value) {
     for (int i = 0; i < 32; i++) t.fpr[i] = c.fpr[i];
@@ -96,8 +133,20 @@ inline T ToPpcContext(const CpuContext& c) {
   if constexpr (detail::HasPc<T>::value) t.pc = c.pc;
   if constexpr (detail::HasLr<T>::value) t.lr = c.lr;
   if constexpr (detail::HasCtr<T>::value) t.ctr = c.ctr;
-  if constexpr (detail::HasCr<T>::value) t.cr = c.cr;
-  if constexpr (detail::HasXer<T>::value) t.xer = c.xer;
+  if constexpr (detail::HasCrArray<T>::value) {
+    for (int i = 0; i < 32; i++)
+      t.cr[i] = (uint8_t)((c.cr >> (31 - i)) & 1u);
+  } else if constexpr (detail::HasCr<T>::value) {
+    t.cr = c.cr;
+  }
+  if constexpr (detail::HasXerParts<T>::value) {
+    t.xer_so = (uint8_t)((c.xer >> 31) & 1u);
+    t.xer_ov = (uint8_t)((c.xer >> 30) & 1u);
+    t.xer_ca = (uint8_t)((c.xer >> 29) & 1u);
+    t.xer_bc = (uint8_t)(c.xer & 0xFFu);
+  } else if constexpr (detail::HasXer<T>::value) {
+    t.xer = c.xer;
+  }
   return t;
 }
 
@@ -108,7 +157,9 @@ inline void FromPpcContext(const T& t, CpuContext& c) {
   } else if constexpr (detail::HasGpr<T>::value) {
     for (int i = 0; i < 32; i++) c.gpr[i] = (uint32_t)t.gpr[i];
   }
-  if constexpr (detail::HasF<T>::value) {
+  if constexpr (detail::HasF64<T>::value) {
+    for (int i = 0; i < 32; i++) c.fpr[i] = (double)t.f[i].f64;
+  } else if constexpr (detail::HasF<T>::value) {
     for (int i = 0; i < 32; i++) c.fpr[i] = (double)t.f[i];
   } else if constexpr (detail::HasFpr<T>::value) {
     for (int i = 0; i < 32; i++) c.fpr[i] = (double)t.fpr[i];
@@ -116,8 +167,22 @@ inline void FromPpcContext(const T& t, CpuContext& c) {
   if constexpr (detail::HasPc<T>::value) c.pc = (uint32_t)t.pc;
   if constexpr (detail::HasLr<T>::value) c.lr = (uint32_t)t.lr;
   if constexpr (detail::HasCtr<T>::value) c.ctr = (uint32_t)t.ctr;
-  if constexpr (detail::HasCr<T>::value) c.cr = (uint32_t)t.cr;
-  if constexpr (detail::HasXer<T>::value) c.xer = (uint32_t)t.xer;
+  if constexpr (detail::HasCrArray<T>::value) {
+    uint32_t cr = 0;
+    for (int i = 0; i < 32; i++)
+      if (t.cr[i]) cr |= (1u << (31 - i));
+    c.cr = cr;
+  } else if constexpr (detail::HasCr<T>::value) {
+    c.cr = (uint32_t)t.cr;
+  }
+  if constexpr (detail::HasXerParts<T>::value) {
+    c.xer = ((uint32_t)(t.xer_so & 1u) << 31) |
+            ((uint32_t)(t.xer_ov & 1u) << 30) |
+            ((uint32_t)(t.xer_ca & 1u) << 29) |
+            (uint32_t)(t.xer_bc & 0xFFu);
+  } else if constexpr (detail::HasXer<T>::value) {
+    c.xer = (uint32_t)t.xer;
+  }
 }
 
 // One generated call through the bridge. Fn is the generated function

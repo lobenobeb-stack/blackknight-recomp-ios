@@ -1,4 +1,4 @@
-# Private build: generated code -> iOS (milestones 22-28)
+# Private build: generated code -> iOS (milestones 22-29)
 
 Generated code and GameData are Gabe's, produced locally from his own
 USA disc (upstream `tools/build_generated.py`: 28819 functions, 277
@@ -23,15 +23,21 @@ Exactly one TU defines `bkr::GeneratedDispatch()` and
 
 1. Generate (done 2026-12-31): upstream `python tools/build_generated.py`
    with his extracted DATA in `game/extracted/DATA`.
-2. Generate the private adapter TU locally (m25; discovers the real
-   signatures in his generated tree, counts only on stdout, refuses
-   count/entry mismatch vs manifest and unrecognised declarations):
+2. Generate the private adapter TU locally (m25, fixed m29 for the
+   real upstream layout: PPC_GEN_FUNC(fn_<PC>) in namespace ppc,
+   rene8p/ppc_func_mapping.cpp FuncMappings authoritative,
+   ppc_symbols.h SYM_* cross-checked, fn_X_impl/ovr_* never
+   registered; counts only on stdout, refuses count/entry mismatch
+   vs manifest, missing mapping hosts, unrecognised declarations):
    `python tools/generate_adapter.py
    --generated-dir <upstream>/generated
    --functions-json <upstream>/out/RENE8P/functions.json
    --manifest <private>/manifest.json`
-   Emits `<upstream>/generated/generated_adapter.cpp` (thunks via
-   runtime/cpu/ppc_context_bridge.h). Manifest first if not done:
+   Emits `<upstream>/generated/generated_adapter.cpp` (thunks call
+   ::ppc::fn_X via runtime/cpu/ppc_context_bridge.h, which handles
+   the real upstream PPCContext: PPCFPR f64/ps1, cr byte-per-bit,
+   split xer_*, no pc). Expected: functions=28819 source=mapping.
+   Manifest first if not done:
    Gabe's manifest exists (entry 0x80006124, 28819, placeholder
    false, 2026-12-31), so adapter must discover exactly 28819.
 3. Manifest (hashes/counts only, contents never printed):

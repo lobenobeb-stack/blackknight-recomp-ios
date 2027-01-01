@@ -98,27 +98,66 @@ with tempfile.TemporaryDirectory() as td:
     assert r.returncode != 0
 print("test_tools ok")
 
-# --- m25: generate_adapter (synthetic generated tree, compiles) ---
+# --- m25/m29: generate_adapter, upstream layout (synthetic, compiles) ---
+# Mirrors yunophilia/BlackKnightRecomp tools/recomp.py output shape
+# (public GPL source, concepts only): PPC_GEN_FUNC(fn_<PC>) in
+# namespace ppc, fn_X_impl + ovr_* for an overridden function,
+# rene8p/ppc_func_mapping.cpp FuncMappings authoritative,
+# rene8p/ppc_symbols.h SYM_* defines, analyze.py functions.json
+# [{start,end,name}]. No game/generated data.
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
-    gen = td / "generated"; gen.mkdir()
-    (gen / "ppc_recomp.h").write_text(
+    gen = td / "generated"; (gen / "rene8p").mkdir(parents=True)
+    (gen / "ppc_context.h").write_text(
         "#pragma once\n#include <cstdint>\n"
-        "struct PPCContext { uint32_t r[32]{}; double f[32]{}; "
-        "uint32_t pc=0,lr=0,ctr=0,cr=0,xer=0; };\n"
-        "void func_80006124(PPCContext& ctx);\n"
-        "void func_80004000(PPCContext& ctx, uint8_t* base);\n"
-        "void NamedEntry(PPCContext& ctx);\n")
+        "union PPCFPR { struct { union { double f64; uint64_t u64; };"
+        " double ps1; }; };\n"
+        "struct PPCContext { uint32_t r[32]{}; PPCFPR f[32]{};"
+        " uint32_t lr=0, ctr=0; uint8_t cr[32]{};"
+        " uint8_t xer_so=0,xer_ov=0,xer_ca=0,xer_bc=0; };\n"
+        "#define PPC_GEN_FUNC(x) void x(PPCContext& ctx, uint8_t* base)\n"
+        "#define PPC_EXTERN_FUNC(x) extern \"C\" void x(PPCContext& ctx, uint8_t* base)\n"
+        "#define PPC_FORCEINLINE inline\n"
+        "#define PPC_FUNC_PROLOGUE() uint32_t ea; (void)ea\n")
+    (gen / "ppc_recomp.h").write_text(
+        '#pragma once\n#include "ppc_context.h"\n'
+        "PPC_EXTERN_FUNC(ovr_SyntheticOverride);\n"
+        "namespace ppc {\n"
+        "PPC_GEN_FUNC(fn_80006124);\n"
+        "PPC_GEN_FUNC(fn_80004000_impl); "
+        "PPC_FORCEINLINE PPC_GEN_FUNC(fn_80004000) "
+        "{ ovr_SyntheticOverride(ctx, base); }\n"
+        "PPC_GEN_FUNC(fn_80005000);\n"
+        "}  // namespace ppc\n")
     (gen / "ppc_recomp.0.cpp").write_text(
-        '#include "ppc_recomp.h"\n'
-        "void func_80006124(PPCContext& ctx){ ctx.r[3]=1; ctx.pc=ctx.lr; }\n"
-        "void func_80004000(PPCContext& ctx, uint8_t* base)"
-        "{ ctx.r[4]=base?2:0; ctx.pc=ctx.lr; }\n"
-        "void NamedEntry(PPCContext& ctx){ ctx.pc=ctx.lr; }\n")
+        '#include "ppc_recomp.h"\nnamespace ppc {\n'
+        "PPC_GEN_FUNC(fn_80006124) { PPC_FUNC_PROLOGUE();"
+        " ctx.r[3]=1; ctx.f[1].f64=2.5; ctx.cr[0]=1; ctx.xer_ca=1; }\n"
+        "PPC_GEN_FUNC(fn_80004000_impl) { PPC_FUNC_PROLOGUE();"
+        " ctx.r[4]=9; }\n"
+        "PPC_GEN_FUNC(fn_80005000) { PPC_FUNC_PROLOGUE();"
+        " ctx.r[5]=base?7:0; }\n"
+        "}  // namespace ppc\n")
+    (gen / "ovr.cpp").write_text(
+        '#include "ppc_context.h"\n'
+        'extern "C" void ovr_SyntheticOverride(PPCContext& ctx,'
+        " uint8_t*) { ctx.r[4]=0xAA; }\n")
+    (gen / "rene8p/ppc_func_mapping.cpp").write_text(
+        '#include "ppc_recomp.h"\nnamespace rene8p {\n'
+        "using namespace ppc;\n"
+        "static const PPCFuncMapping FuncMappings[] = {\n"
+        "\t{ 0x80006124, fn_80006124 },\n"
+        "\t{ 0x80004000, fn_80004000 },\n"
+        "\t{ 0x80005000, fn_80005000 },\n"
+        "\t{ 0, nullptr }\n};\n}  // namespace rene8p\n")
+    (gen / "rene8p/ppc_symbols.h").write_text(
+        "#pragma once\n// Known symbol addresses\n"
+        "#define SYM_SyntheticEntry 0x80006124\n"
+        "#define SYM_SyntheticOther 0x80005000\n")
     (td / "functions.json").write_text(json.dumps(
-        [{"pc": 0x80006124, "name": "func_80006124"},
-         {"pc": 0x80004000, "name": "func_80004000"},
-         {"pc": 0x80005000, "name": "NamedEntry"}]))
+        [{"start": 0x80006124, "end": 0x80006140, "name": "SyntheticEntry"},
+         {"start": 0x80004000, "end": 0x80004020},
+         {"start": 0x80005000, "end": 0x80005020, "name": "SyntheticOther"}]))
     man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
            "function_count": 3, "placeholder": False,
            "dol_sha256": "a" * 64, "generated_sha256": "b" * 64}
@@ -130,21 +169,27 @@ with tempfile.TemporaryDirectory() as td:
            "--report", str(td / "report.json")]
     r = subprocess.run(cmd, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert "NamedEntry" not in r.stdout  # symbol names stay local
+    assert "SyntheticEntry" not in r.stdout  # symbol names stay local
     rep = json.loads((td / "report.json").read_text())
     assert rep["functions"] == 3 and rep["ctx_type"] == "PPCContext"
-    assert rep["kinds"] == {"ctx": 2, "ctx_base": 1}
+    assert rep["kinds"] == {"ctx_base": 3} and rep["source"] == "mapping"
+    assert rep["mapping_entries"] == 3 and rep["symbols"] == 2
+    assert rep["symbols_in_mapping"] == 2 and rep["impls"] == 1
+    assert rep["overrides"] == 1 and rep["unrecognised"] == 0
+    assert rep["functions_json_starts"] == 3
+    assert rep["functions_json_in_mapping"] == 3
+    assert rep["decl_header"] == "ppc_recomp.h"
     adapter = (gen / "generated_adapter.cpp").read_text()
-    assert "0x80006124" in adapter and "28819" not in adapter
+    assert "::ppc::fn_80006124" in adapter and "28819" not in adapter
+    assert "fn_80004000_impl" not in adapter  # original not registered
     r = subprocess.run(cmd, capture_output=True, text=True)  # overwrite
     assert r.returncode != 0
-    # Count mismatch vs manifest refuses.
-    man["function_count"] = 28819
+    man["function_count"] = 28819  # count mismatch vs manifest refuses
     (td / "manifest.json").write_text(json.dumps(man))
     r = subprocess.run(cmd + ["--force"], capture_output=True, text=True)
-    assert r.returncode != 0
-    # Emitted adapter compiles + links against runtime headers and
-    # registers exactly the discovered functions (host g++ if present).
+    assert r.returncode != 0 and "28819" in r.stderr
+    # Emitted adapter compiles + links + runs against the upstream
+    # PPCContext shape (f64 union, cr byte-per-bit, split xer, no pc).
     import shutil
     cxx = shutil.which("g++") or shutil.which("c++")
     if cxx:
@@ -154,23 +199,61 @@ with tempfile.TemporaryDirectory() as td:
         assert r.returncode == 0, r.stderr
         main = td / "main.cpp"
         main.write_text(
-            '#include "cpu/generated_link.h"\n#include <cassert>\n'
+            '#include "cpu/generated_link.h"\n#include "cpu/ppc_context_bridge.h"\n#include <cassert>\n'
             "int main(){ const bkr::GeneratedModule& m="
             "bkr::GeneratedModuleInfo(); assert(!m.placeholder);"
             "assert(m.function_count==3 && m.entry_pc==0x80006124);"
             "bkr::DispatchTable t; bkr::BuildDispatch(m,t);"
             "assert(t.size()==3 && t.duplicates()==0);"
+            "uint8_t arena[16]={}; bkr::SetGuestBase(arena);"
             "bkr::CpuContext c; c.pc=0x80006124; c.lr=0x80004000;"
-            "assert(t.Call(c) && c.gpr[3]==1 && c.pc==0x80004000);"
+            "assert(t.Call(c) && c.gpr[3]==1 && c.fpr[1]==2.5);"
+            "assert(c.cr==0x80000000u && c.xer==(1u<<29));"
+            "c.pc=0x80004000; assert(t.Call(c) && c.gpr[4]==0xAA);"
+            "c.pc=0x80005000; assert(t.Call(c) && c.gpr[5]==7);"
             "return 0; }\n")
         exe = td / "adapter_test"
         r = subprocess.run(
             [cxx, "-std=c++17", "-I", str(root.parent / "runtime"),
              "-I", str(gen), str(main),
              str(gen / "generated_adapter.cpp"),
-             str(gen / "ppc_recomp.0.cpp"), "-o", str(exe)],
-            capture_output=True, text=True)
+             str(gen / "ppc_recomp.0.cpp"), str(gen / "ovr.cpp"),
+             "-o", str(exe)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+    # Missing mapping host declaration refuses (count only).
+    (gen / "ppc_recomp.h").write_text(
+        '#pragma once\n#include "ppc_context.h"\nnamespace ppc {\n'
+        "PPC_GEN_FUNC(fn_80006124);\n}  // namespace ppc\n")
+    (gen / "ppc_recomp.0.cpp").write_text(
+        '#include "ppc_recomp.h"\nnamespace ppc {\n'
+        "PPC_GEN_FUNC(fn_80006124) { ctx.r[3]=1; }\n"
+        "}  // namespace ppc\n")
+    r = subprocess.run(cmd + ["--force"], capture_output=True, text=True)
+    assert r.returncode != 0 and "no PPC_GEN_FUNC" in r.stderr
+
+# Legacy discovery fallback (no mapping file) still works.
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    gen = td / "generated"; gen.mkdir()
+    (gen / "ppc_recomp.h").write_text(
+        "#pragma once\n#include <cstdint>\n"
+        "struct PPCContext { uint32_t r[32]{}; double f[32]{}; "
+        "uint32_t pc=0,lr=0,ctr=0,cr=0,xer=0; };\n"
+        "void func_80006124(PPCContext& ctx);\n"
+        "void NamedEntry(PPCContext& ctx, uint8_t* base);\n")
+    (td / "functions.json").write_text(json.dumps(
+        [{"pc": 0x80006124, "name": "func_80006124"},
+         {"pc": 0x80005000, "name": "NamedEntry"}]))
+    r = subprocess.run(
+        [sys.executable, str(root / "generate_adapter.py"),
+         "--generated-dir", str(gen),
+         "--functions-json", str(td / "functions.json"),
+         "--report", str(td / "report.json")],
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rep = json.loads((td / "report.json").read_text())
+    assert rep["functions"] == 2 and rep["source"] == "discovery"
+    assert rep["kinds"] == {"ctx": 1, "ctx_base": 1}
 print("test_tools adapter ok")
