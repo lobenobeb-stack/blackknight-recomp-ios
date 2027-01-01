@@ -25,6 +25,7 @@
 #include "ios/save_container.h"
 #include "platform/ios/ios_platform.h"
 #include <memory>
+#include <atomic>
 #include <dlfcn.h>
 
 // Launcher identity marker, referenced by statusSummary below so it
@@ -281,6 +282,7 @@ struct PlayState {
   bkr::PerformanceSettings perf;
   BOOL running = NO;
   BOOL paused = NO;
+  std::atomic<bool> guest_in_flight{false};  // m50 guest thread
   bkr::FramePacer pacer;
   bkr::ThermalState thermal = bkr::ThermalState::kNominal;
   BOOL lowPower = NO;
@@ -554,11 +556,22 @@ NSString* StageName(bkr::BootStage s) {
   if (p.paused) return YES;  // keep last XFB on screen, no clear
   // 60Hz guest pacer (m36): 120Hz displays don't double-run the
   // guest; hitches catch up at most 3 frames, drops counted.
+  // m50: guest entry/main loop may never return per frame.
+  // Running it on the main thread froze touch (A/+START could
+  // never advance title/menu) and pause/back. Run guest frames
+  // on a serial background queue (upstream guest-thread model);
+  // main thread keeps presenting last XFB + receiving touch.
+  if (p.guest_in_flight.load()) return YES;
   uint32_t due = p.pacer.Advance(bkr::ios::MonotonicNanos());
   if (due == 0) return YES;
+  p.guest_in_flight.store(true);
+  static dispatch_queue_t guestQ = dispatch_queue_create(
+      "com.gabe.blackknight.guest", DISPATCH_QUEUE_SERIAL);
+  dispatch_async(guestQ, ^{
+    for (uint32_t i = 0; i < due; i++) p.session->RunFrame();
+    p.guest_in_flight.store(false);
+  });
   BOOL covered = YES;
-  for (uint32_t i = 0; i < due; i++)
-    covered = p.session->RunFrame() ? covered : NO;
   const auto& st = p.session->stats();
   const auto& hd = bkr::GetHookDiagnostics();
   p.detail = [NSString stringWithFormat:
