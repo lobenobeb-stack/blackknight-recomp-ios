@@ -151,7 +151,8 @@ def main():
                         diag["warnings"].append(
                             "no Artwork/background.* (gradient fallback)")
                     diag["artwork_icon"] = (
-                        prefix + "Artwork/icon.png" in names)
+                        prefix + "Artwork/icon.png" in names or
+                        prefix + "Artwork/icon.jpg" in names)
                     diag["icon_files"] = [
                         n[len(prefix):] for n in names
                         if n.startswith(prefix + "AppIcon")

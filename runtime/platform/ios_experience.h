@@ -53,7 +53,7 @@ enum class ThermalState : uint32_t {
   kNominal = 0, kFair = 1, kSerious = 2, kCritical = 3
 };
 struct QualityPolicy {
-  uint32_t internal_scale_cap = 2;  // EFB scale ceiling
+  uint32_t internal_scale_cap = 3;  // EFB scale ceiling
   bool allow_native60 = true;
   bool warn_user = false;           // show thermal note in overlay
 };
@@ -68,6 +68,7 @@ inline QualityPolicy PolicyForThermal(ThermalState t, bool low_power) {
     q.allow_native60 = false;
     q.warn_user = true;
   } else if (t == ThermalState::kFair) {
+    q.internal_scale_cap = 2;  // warm: hold 3x, keep 60
     q.warn_user = false;
   }
   return q;

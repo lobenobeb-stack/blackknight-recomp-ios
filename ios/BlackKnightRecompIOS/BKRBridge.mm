@@ -275,6 +275,7 @@ struct PlayState {
   NSInteger scale = 1;
   BOOL native60 = NO;
   BOOL widescreen = YES;
+  double volume = 1.0;
   BOOL running = NO;
   BOOL paused = NO;
   bkr::FramePacer pacer;
@@ -299,13 +300,14 @@ NSString* StageName(bkr::BootStage s) {
 }  // namespace
 
 + (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60
-                   widescreen:(BOOL)widescreen {
+                   widescreen:(BOOL)widescreen volume:(double)volume {
   // Thermal cap (m36): serious heat / low power -> 1x + original
   // 30 for this Play session, applied before EFB allocation.
   auto policy = bkr::PolicyForThermal(Play().thermal, Play().lowPower);
-  Play().scale = (NSInteger)bkr::CappedScale(scale == 2 ? 2 : 1, policy);
+  Play().scale = (NSInteger)bkr::CappedScale((uint32_t)(scale < 1 ? 1 : (scale > 3 ? 3 : scale)), policy);
   Play().native60 = native60 && policy.allow_native60;
   Play().widescreen = widescreen;
+  Play().volume = volume < 0 ? 0 : (volume > 1 ? 1 : volume);
 }
 + (NSString *)attachLayer:(id)layer {
   PlayState& p = Play();
@@ -344,6 +346,7 @@ NSString* StageName(bkr::BootStage s) {
   bkr::BuildDispatch(mod, p.table);
   p.video.reset(bkr::CreateMetalRenderer());
   p.audio.reset(bkr::CreateIosAudioOut());
+  if (p.audio) p.audio->SetVolume(p.volume);
   if (!p.video || !p.audio) { p.stage = @"platform backend unavailable"; return p.stage; }
   bkr::PlatformServices plat;
   plat.video = p.video.get(); plat.audio = p.audio.get();
@@ -447,7 +450,7 @@ NSString* StageName(bkr::BootStage s) {
   const auto& st = p.session->stats();
   const auto& hd = bkr::GetHookDiagnostics();
   p.detail = [NSString stringWithFormat:
-      @"%.0f fps (present %.0f), frames %llu, steps %llu, FIFO "
+      @"%.0f fps (guest %.0f), frames %llu, steps %llu, FIFO "
        "draws %llu (WGP %llu B), EFB copies %llu rej %llu, XFB "
        "%ux%u, tex uploads %llu err %llu, presents %llu, audio "
        "%llu, DI %llu reads/"
@@ -456,7 +459,7 @@ NSString* StageName(bkr::BootStage s) {
        "WPAD reads %llu, KPAD %llu, IPC %llu err %llu, PE tok "
        "%llu fin %llu, IRQ %llu, MMIO r%llu/w%llu fault %llu, ovr "
        "unimpl %llu (last 0x%08x), uncovered %llu.",
-      st.fps_ema, st.present_fps_ema,
+      st.present_fps_ema, st.fps_ema,
       (unsigned long long)st.frames,
       (unsigned long long)st.guest_steps,
       (unsigned long long)st.fifo_draws,

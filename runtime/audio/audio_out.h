@@ -11,6 +11,10 @@ class IAudioOut {
   virtual bool Init(uint32_t sample_rate)=0;
   virtual void PushStereo(const int16_t* interleaved, size_t frames)=0;
   virtual void Shutdown()=0;
+  virtual void SetVolume(double v) { volume_ = v < 0 ? 0 : (v > 1 ? 1 : v); }
+  double volume() const { return volume_; }
+ protected:
+  double volume_ = 1.0;
 };
 class CountingAudioOut : public IAudioOut {
  public:

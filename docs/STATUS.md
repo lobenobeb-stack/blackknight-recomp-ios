@@ -605,3 +605,50 @@ present preserved; no emulator/ISO importer/JIT/triangle.**
   segment validation strict (no spurious aliases), arena demand-zero;
   FIFO draw opcodes mask VAT bits; NaN/bounds guards in mixer/WPAD;
   ARC enabled; .gitignore covers dol/elf/wad/saves/signing/logs/etc.
+
+## Milestone 38 — clean launcher/Play (Gabe iPhone photo, 2027-01-01)
+- Removed Play-screen diagnostics clutter: no top stage/detail text,
+  FPS counter off by default (tiny "NN FPS" only if enabled in
+  Graphics), boot-blocked panel is shield + "Can't boot yet" + one
+  plain line ("This build has no game code linked yet." for the
+  placeholder build) + Back. Detail counts stay internal.
+- Launcher cleaned: no header status text, no long home paragraph /
+  warning box, no Settings diagnostics section; supplied background
+  shows with lighter overlay. Medieval crimson/gold + disc Play kept.
+- Supplied Sonic sword artwork contract: same picture as
+  `Artwork/background.jpg` + `Artwork/icon.jpg` in the private dir;
+  injector centre-crops/converts JPEG icon to 1024 PNG AppIcon
+  (Pillow), launcher loads icon.jpg for header/disc. Artwork stays
+  private/local, never committed (Artwork/ gitignored).
+- Boot gate unchanged and honest: Codemagic IPA is placeholder
+  (0 generated functions linked), injection alone cannot boot.
+  Actual boot requires the private Mac build
+  (tools/private_build_mac.sh) linking Gabe's 28,819 generated
+  functions + adapter on a Mac he controls; generated code must
+  never be uploaded to GitHub/Codemagic/Actions/cloud Mac.
+  No playable/first-level claim until iPhone first level passes.
+
+## Milestone 39 (launcher/settings functional, supplied art)
+- Premium medieval launcher: Home/Display/Controls/Settings (duplicate
+  Graphics tab + grey system Form removed), dark crimson/gold panels.
+- Resolution actually wired end-to-end 1x 640p / 2x 1280p / 3x 1920p
+  (upstream PC 3x default, reverse-engineered): PlanEfbXfb,
+  launcher_settings, thermal caps (nominal 3x, fair 2x, serious 1x),
+  bridge clamp, renderer. Aspect 16:9/4:3 letterbox, frame rate
+  original-30/native-60 VI present, FPS counter now shows presented
+  FPS (was guest 60 even in original-30).
+- Game volume slider -> bridge -> IAudioOut::SetVolume ->
+  AVAudioEngine mainMixer outputVolume. Button size slider ->
+  touch overlay scale. Opacity/left-handed/haptics/controller kept.
+- Supplied Sonic sword art: private injection only, same picture as
+  Artwork/background.jpg + Artwork/icon.jpg (injector converts icon
+  to PNG AppIcon, Pillow on Windows); never committed/zipped.
+- Boot gate unchanged/honest: Codemagic IPA links placeholder (0
+  generated functions) and cannot boot gameplay. Legitimate boot =
+  private Mac build (tools/private_build_mac.sh) linking Gabe's
+  28,819 generated functions + adapter on a Mac he controls, then
+  inject + SideStore. Interpreter fallback would need Gabe's WiiNative
+  ppc_cpu/boot_harness sources (not in this repo/workspace; only
+  checkpoints/docs uploaded) and would still need a Mac compile --
+  it does not remove the Mac gate. No fake boot.
+- Tests: ctest 38/38, static_check ok, test_tools ok.

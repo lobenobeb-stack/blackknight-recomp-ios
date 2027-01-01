@@ -107,8 +107,9 @@ chk(plist.get("UILaunchScreen", {}).get("UIColorName") == "LaunchColor",
     "Info.plist launch screen must be crimson LaunchColor, not white")
 launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
 for needle in ("loadInjectedArt", "Artwork/background.jpg",
-               "Artwork/icon.png", "playDisc", "Standalone native",
-               "bootBlocked", "playDetailSummary"):
+               "Artwork/icon.png", "Artwork/icon.jpg", "playDisc",
+               "Standalone native", "bootBlocked", "blockedMessage",
+               "fpsText"):
     chk(needle in launcher, f"LauncherView missing {needle}")
 chk("fileImporter" not in launcher and "documentPicker" not in launcher,
     "launcher must never import ISO/files")
@@ -322,6 +323,37 @@ for p in root.rglob("*"):
                                       "project.private.yml",
                                       "generated_adapter.cpp")):
         errs.append(f"private file in repo: {p.relative_to(root)}")
+
+# Clean launcher/Play (Gabe iPhone photo): no diagnostics clutter --
+# detail/stage strings never rendered, FPS counter off by default,
+# blocked panel is one plain honest line, supplied JPEG artwork
+# works as background + icon via private injection only.
+for banned in ("Text(detail)", "Text(stage)", "diagnostics overlay",
+               "Game data: inside", "Background: yours",
+               "statusSummary()", "runtimeSelfTest()"):
+    chk(banned not in launcher,
+        f"launcher diagnostics clutter back: {banned}")
+chk('@AppStorage("showFps") private var showFps = false' in launcher,
+    "FPS counter must default off (clean Play screen)")
+for needle in ("3x · 1920p", "Game volume", "Button size",
+               "volume: volume", "touchSize: touchSize"):
+    chk(needle in launcher, f"launcher missing wired setting {needle}")
+chk("Form {" not in launcher, "grey system Form must be gone")
+chk("graphicsTab" not in launcher, "duplicate Graphics tab must be gone")
+chk("icon.jpg" in inject and "Pillow" in inject
+    and "centre-crop" in inject,
+    "inject_private must convert supplied icon.jpg to PNG AppIcon")
+chk("Artwork/icon.jpg" in verify,
+    "verify_injection must accept supplied Artwork/icon.jpg")
+for needle in ("Reset settings", "Controller connected",
+               'panel("Display")', 'panel("Controls")',
+               'panel("About")', "Touch opacity"):
+    chk(needle in launcher, f"public settings missing {needle}")
+for needle in ("CFBundleShortVersionString", "yunophilia",
+               "unofficial fan project", "not an emulator"):
+    chk(needle in launcher, f"public About missing {needle}")
+chk('Section("Status")' not in launcher,
+    "Settings must not show status/diagnostics")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 print("static_check ok (m36+final)")

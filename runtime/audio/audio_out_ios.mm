@@ -68,6 +68,7 @@ class IosAudioOut final : public IAudioOut {
              return noErr;
            }];
     if (!node_) return false;
+    engine_.mainMixerNode.outputVolume = (float)volume_;
     [engine_ attachNode:node_];
     [engine_ connect:node_ to:engine_.mainMixerNode format:fmt];
     InstallObservers();
@@ -77,6 +78,10 @@ class IosAudioOut final : public IAudioOut {
   }
   void PushStereo(const int16_t* interleaved, size_t frames) override {
     ring_.Push(interleaved, frames);
+  }
+  void SetVolume(double v) override {
+    IAudioOut::SetVolume(v);
+    if (engine_) engine_.mainMixerNode.outputVolume = (float)volume_;
   }
   void Shutdown() override {
     for (id obs : observers_)

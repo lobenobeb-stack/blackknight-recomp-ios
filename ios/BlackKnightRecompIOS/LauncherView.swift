@@ -13,7 +13,6 @@ struct LauncherView: View {
     enum Tab: String, CaseIterable {
         case home = "Home"
         case display = "Display"
-        case graphics = "Graphics"
         case controls = "Controls"
         case settings = "Settings"
     }
@@ -30,8 +29,10 @@ struct LauncherView: View {
     @AppStorage("fpsMode") private var fpsMode = "original30"
     @AppStorage("touchOpacity") private var touchOpacity = 0.85
     @AppStorage("leftHanded") private var leftHanded = false
-    @AppStorage("showFps") private var showFps = true
+    @AppStorage("showFps") private var showFps = false
     @AppStorage("haptics") private var haptics = true
+    @AppStorage("volume") private var volume = 1.0
+    @AppStorage("touchSize") private var touchSize = 1.0
 
     private let crimson = Color(red: 0.45, green: 0.03, blue: 0.08)
     private let deepCrimson = Color(red: 0.23, green: 0.02, blue: 0.05)
@@ -51,7 +52,8 @@ struct LauncherView: View {
                 backgroundImage = img; break
             }
         }
-        for rel in ["/Artwork/icon.png", "/icon.png",
+        for rel in ["/Artwork/icon.png", "/Artwork/icon.jpg",
+                    "/icon.png", "/icon.jpg",
                     "/AppIcon60x60@3x.png", "/AppIcon60x60@2x.png"] {
             if let img = UIImage(contentsOfFile: bundle + rel) {
                 iconImage = img; break
@@ -72,7 +74,7 @@ struct LauncherView: View {
                         .frame(width: geo.size.width,
                                height: geo.size.height)
                         .clipped()
-                        .overlay(Color.black.opacity(0.45))
+                        .overlay(Color.black.opacity(0.22))
                 } else {
                     LinearGradient(colors: [crimson, deepCrimson, .black],
                                    startPoint: .topLeading,
@@ -81,7 +83,8 @@ struct LauncherView: View {
                 if playing {
                     GameView(opacity: touchOpacity,
                              leftHanded: leftHanded,
-                             showFps: showFps, haptics: haptics) {
+                             showFps: showFps, haptics: haptics,
+                             touchSize: touchSize) {
                         BKRBridge.stopPlay()
                         playing = false
                     }
@@ -139,12 +142,6 @@ struct LauncherView: View {
                     .cornerRadius(8)
             }
             Spacer()
-            Text((backgroundImage != nil ? "Background: yours · "
-                  : "Background: medieval · ")
-                 + (privateDataInjected ? "Game data: inside"
-                    : "Game data: not inside"))
-                .font(.caption)
-                .foregroundColor(.white.opacity(0.75))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -155,7 +152,6 @@ struct LauncherView: View {
         switch tab {
         case .home: homeTab
         case .display: displayTab
-        case .graphics: graphicsTab
         case .controls: controlsTab
         case .settings: settingsTab
         }
@@ -173,7 +169,8 @@ struct LauncherView: View {
                 lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
             BKRBridge.configurePlay(withScale: internalScale,
                                     native60: fpsMode == "native60",
-                                    widescreen: widescreen)
+                                    widescreen: widescreen,
+                                    volume: volume)
             playing = true
         } label: {
             VStack(spacing: 10) {
@@ -240,23 +237,9 @@ struct LauncherView: View {
                     .foregroundColor(.white)
                     .shadow(color: .black.opacity(0.7),
                             radius: 4, y: 2)
-                Text("Standalone native iOS port — recompiled game "
-                     + "code, Metal graphics, touchscreen + controller. "
-                     + "Not an emulator, no ISO importer: your game "
-                     + "data is already inside your private build.")
-                    .foregroundColor(.white.opacity(0.85))
-                    .frame(maxWidth: 420, alignment: .leading)
-                Text(privateDataInjected
-                     ? "⚔ Game data inside — tap the disc to play."
-                     : "⚠ No game data inside this build yet — Play "
-                       + "shows the honest boot stage.")
-                    .font(.footnote.bold())
+                Text("Standalone native port")
+                    .font(.headline)
                     .foregroundColor(paleGold)
-                    .padding(10)
-                    .background(Color.black.opacity(0.45))
-                    .overlay(RoundedRectangle(cornerRadius: 10)
-                        .stroke(gold.opacity(0.6), lineWidth: 1))
-                    .cornerRadius(10)
             }
             Spacer()
             playDisc
@@ -266,68 +249,97 @@ struct LauncherView: View {
         .padding(.vertical, 18)
     }
 
+    // Medieval settings panels (m39): dark crimson/gold cards like
+    // other native-port launchers, no grey system Form, no status.
+    private func panel<Content: View>(_ title: String,
+            @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.system(.title3, design: .serif).bold())
+                .foregroundColor(gold)
+            content()
+        }
+        .padding(22).frame(maxWidth: 620, alignment: .leading)
+        .background(deepCrimson.opacity(0.88))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(gold.opacity(0.6), lineWidth: 1.5))
+        .cornerRadius(16)
+    }
+    private func seg<T: Hashable>(_ label: String, _ sel: Binding<T>,
+            _ opts: [(String, T)]) -> some View {
+        HStack {
+            Text(label).foregroundColor(.white)
+            Spacer()
+            Picker(label, selection: sel) {
+                ForEach(opts, id: \.1) { Text($0.0).tag($0.1) }
+            }.pickerStyle(.segmented).frame(maxWidth: 340)
+        }
+    }
+    private func tog(_ label: String, _ v: Binding<Bool>) -> some View {
+        Toggle(label, isOn: v).foregroundColor(.white)
+            .tint(crimson)
+    }
+    private func sliderRow(_ label: String, _ v: Binding<Double>,
+            _ range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(label).foregroundColor(.white)
+            Slider(value: v, in: range).tint(gold)
+            Text("\(Int(v.wrappedValue * 100))%")
+                .foregroundColor(paleGold).monospacedDigit()
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
     private var displayTab: some View {
-        Form {
-            Section("Display") {
-                Picker("Internal scale", selection: $internalScale) {
-                    Text("1x (native Wii)").tag(1)
-                    Text("2x").tag(2)
-                }
-                Toggle("Widescreen 16:9", isOn: $widescreen)
-                Text("Applied at Play: EFB internal scale + letterbox aspect. Serious heat caps to 1x automatically.")
-                    .font(.footnote).foregroundColor(.secondary)
-            }
-        }
+        ScrollView { panel("Display") {
+            seg("Resolution", $internalScale,
+                [("1x · 640p", 1), ("2x · 1280p", 2),
+                 ("3x · 1920p", 3)])
+            seg("Aspect", $widescreen,
+                [("16:9", true), ("4:3", false)])
+            seg("Frame rate", $fpsMode,
+                [("Original 30", "original30"),
+                 ("Native 60", "native60")])
+            tog("FPS counter", $showFps)
+            Text("Resolution, aspect and frame rate apply when you tap Play. Real frames only — no frame generation.")
+                .font(.footnote).foregroundColor(.white.opacity(0.65))
+        }.padding(20) }
     }
-
-    private var graphicsTab: some View {
-        Form {
-            Section("Graphics") {
-                Picker("Frame rate", selection: $fpsMode) {
-                    Text("Original 30 FPS").tag("original30")
-                    Text("Native 60 FPS (only if sustained)").tag("native60")
-                }
-                Toggle("FPS / diagnostics overlay", isOn: $showFps)
-                Text("No frame generation, no fake FPS. 60 is offered only when the phone genuinely sustains it.")
-                    .font(.footnote).foregroundColor(.secondary)
-            }
-        }
-    }
-
     private var controlsTab: some View {
-        Form {
-            Section("Touchscreen") {
-                HStack {
-                    Text("Opacity")
-                    Slider(value: $touchOpacity, in: 0.2...1.0)
-                    Text("\(Int(touchOpacity * 100))%")
-                        .monospacedDigit()
-                }
-                Toggle("Left-handed layout", isOn: $leftHanded)
-                Toggle("Touch haptics", isOn: $haptics)
-                Text("Physical controllers work through the same WPAD feed (menu = +START, options = −, triggers guard/swing).")
-                    .font(.footnote).foregroundColor(.secondary)
-            }
-        }
+        ScrollView { panel("Controls") {
+            sliderRow("Touch opacity", $touchOpacity, 0.2...1.0)
+            sliderRow("Button size", $touchSize, 0.8...1.3)
+            tog("Left-handed layout", $leftHanded)
+            tog("Touch haptics", $haptics)
+            Text(GCController.current != nil
+                 ? "Controller connected — it works in game."
+                 : "No controller connected. Touch controls work in game.")
+                .font(.footnote).foregroundColor(.white.opacity(0.65))
+        }.padding(20) }
     }
-
     private var settingsTab: some View {
-        Form {
-            Section("Status") {
-                Text(BKRBridge.statusSummary())
-                    .font(.footnote)
-                Text("Runtime self-test: \(BKRBridge.runtimeSelfTest() ? "PASS" : "FAIL")")
-                    .font(.footnote)
-                Text("Background: \(backgroundImage != nil ? "your injected art" : "medieval gradient (inject Artwork/background.jpg)")")
-                    .font(.footnote)
-                Text("Icon: \(iconImage != nil ? "in bundle" : "missing")")
-                    .font(.footnote)
+        ScrollView { VStack(spacing: 16) {
+            panel("Settings") {
+                sliderRow("Game volume", $volume, 0...1.0)
+                Button("Reset settings", role: .destructive) {
+                    internalScale = 1; widescreen = true
+                    fpsMode = "original30"; touchOpacity = 0.85
+                    touchSize = 1.0; volume = 1.0
+                    leftHanded = false; showFps = false; haptics = true
+                }.foregroundColor(paleGold)
             }
-            Section("About") {
-                Text("Standalone native port. No emulator, no ISO importer, no JIT enabler needed (AOT recompiled). Adapted from BlackKnightRecomp by yunophilia under GPL-2.0-only; Dolphin/DolphiniOS patterns GPL-2.0-or-later, patterns only. Game data stays private and is never distributed.")
-                    .font(.footnote)
+            panel("About") {
+                HStack {
+                    Text("Sonic and the Black Knight")
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")")
+                        .foregroundColor(.white.opacity(0.65))
+                }
+                Text("A standalone native iOS port. The original game code is recompiled to run directly on your iPhone with Metal graphics, touchscreen and controller support — not an emulator, and no game files to import.")
+                    .font(.footnote).foregroundColor(.white.opacity(0.85))
+                Text("Built with the BlackKnightRecomp recompilation project by yunophilia (GPL-2.0). Sonic and the Black Knight is a trademark of SEGA. This is an unofficial fan project; bring your own copy of the game.")
+                    .font(.footnote).foregroundColor(.white.opacity(0.6))
             }
-        }
+        }.padding(20) }
     }
 }
 
@@ -338,8 +350,9 @@ struct LauncherView: View {
 struct GameView: View {
     var opacity: Double
     var leftHanded: Bool
-    var showFps: Bool = true
+    var showFps: Bool = false
     var haptics: Bool = true
+    var touchSize: Double = 1.0
     var onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
@@ -352,6 +365,23 @@ struct GameView: View {
 
     private var bootBlocked: Bool {
         stage != "guest running" && stage != "starting…"
+    }
+
+    // One plain line when boot is blocked. The full diagnostics
+    // detail string stays internal (FPS token only) -- Gabe asked
+    // for the weird top text / panel clutter gone.
+    private var blockedMessage: String {
+        stage.contains("placeholder")
+            ? "This build has no game code linked yet."
+            : "This build can't start the game yet."
+    }
+
+    private var fpsText: String? {
+        // detail starts "NN fps (present NN), ..." when running.
+        guard let head = detail.split(separator: " ").first,
+              let fps = Int(head), detail.contains("fps")
+        else { return nil }
+        return "\(fps) FPS"
     }
 
     private func pollController() {
@@ -393,7 +423,8 @@ struct GameView: View {
             if !bootBlocked {
                 TouchControlsView(opacity: opacity,
                                   leftHanded: leftHanded,
-                                  haptics: haptics)
+                                  haptics: haptics,
+                                  sizeScale: touchSize)
             }
             if bootBlocked {
                 VStack(spacing: 14) {
@@ -403,15 +434,11 @@ struct GameView: View {
                     Text("Can't boot yet")
                         .font(.system(.title, design: .serif).bold())
                         .foregroundColor(.white)
-                    Text(stage)
+                    Text(blockedMessage)
                         .font(.headline)
                         .foregroundColor(paleGold)
                         .multilineTextAlignment(.center)
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.85))
-                        .multilineTextAlignment(.center)
-                    Button("⏸ Back to launcher") { onExit() }
+                    Button("Back to launcher") { onExit() }
                         .font(.headline.bold())
                         .foregroundColor(.black)
                         .padding(.vertical, 10)
@@ -420,41 +447,39 @@ struct GameView: View {
                         .cornerRadius(12)
                 }
                 .padding(28)
-                .frame(maxWidth: 560)
+                .frame(maxWidth: 440)
                 .background(deepCrimson.opacity(0.94))
                 .overlay(RoundedRectangle(cornerRadius: 18)
                     .stroke(gold, lineWidth: 2))
                 .cornerRadius(18)
                 .padding(24)
             }
-            VStack {
-                HStack {
-                    Button("⏸ Launcher") { onExit() }
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .padding(8)
-                        .background(Color.black.opacity(0.45))
-                        .cornerRadius(8)
-                    Spacer()
-                    if showFps && !detail.isEmpty {
-                        Text(detail)
-                            .font(.caption2.monospaced())
-                            .foregroundColor(.white.opacity(0.9))
-                            .padding(8)
-                            .background(Color.black.opacity(0.45))
-                            .cornerRadius(8)
-                            .lineLimit(3)
+            if !bootBlocked {
+                VStack {
+                    HStack {
+                        Button { onExit() } label: {
+                            Image(systemName: "pause.fill")
+                                .font(.headline)
+                                .foregroundColor(.white)
+                                .padding(10)
+                                .background(Color.black.opacity(0.4))
+                                .clipShape(Circle())
+                        }
+                        .accessibilityLabel("Back to launcher")
+                        Spacer()
+                        if showFps, let fpsText {
+                            Text(fpsText)
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundColor(.white.opacity(0.9))
+                                .padding(8)
+                                .background(Color.black.opacity(0.4))
+                                .cornerRadius(8)
+                        }
                     }
-                    Text(stage)
-                        .font(.caption.bold())
-                        .foregroundColor(.white.opacity(0.9))
-                        .padding(8)
-                        .background(Color.black.opacity(0.45))
-                        .cornerRadius(8)
+                    Spacer()
                 }
-                Spacer()
+                .padding()
             }
-            .padding()
         }
         .onAppear {
             stage = BKRBridge.playStatusSummary()

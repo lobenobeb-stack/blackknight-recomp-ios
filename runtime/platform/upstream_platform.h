@@ -41,7 +41,7 @@ inline uint32_t ValidatePlatformServices(const PlatformServices& p) {
 class CountingVideoBackend : public IVideoBackend {
  public:
   bool Init(void*, const RendererConfig& c) override {
-    if (c.internal_scale < 1 || c.internal_scale > 2) return false;
+    if (c.internal_scale < 1 || c.internal_scale > 3) return false;
     cfg = c; initialized = true; return true;
   }
   void BeginFrame() override { frames_begun++; }

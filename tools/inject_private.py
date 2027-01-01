@@ -3,14 +3,18 @@
 private IPA. Runs only on Gabe's PC; uploads nothing. No ISO importer:
 the app never picks files, GameData/Artwork are embedded here.
 Private dir layout: GameData/main.dol (+files), optional
-Artwork/background.jpg|png + icon.png, manifest.json {game_id, entry_pc,
+Artwork/background.jpg|png + icon.png|jpg, manifest.json {game_id, entry_pc,
 function_count, dol_sha256, generated_sha256, placeholder:false}.
 Refuses to overwrite, unsafe paths/symlinks, wrong region,
 placeholder builds, disc images in GameData, white/blank icon.
 Artwork names are canonicalised (Background.JPG -> background.jpg,
-Icon.PNG -> icon.png) so the launcher always finds Gabe's medieval
-background/icon override; without them the bundled medieval
-crimson/gold background gradient + icon stay. Output is written to
+Icon.PNG -> icon.png, Icon.JPG -> icon.jpg) so the launcher always
+finds Gabe's medieval background/icon override; without them the
+bundled medieval crimson/gold background gradient + icon stay.
+The same supplied picture can be both background.jpg and icon.jpg:
+a JPEG icon is centre-cropped square and converted to PNG here
+(needs Pillow: pip install pillow) because iOS loose AppIcon
+files must be PNG. Artwork is private/local, never committed. Output is written to
 a temp file and renamed only after self-verification, so a failed
 run never leaves a corrupt IPA blocking the retry.
 """
@@ -149,12 +153,14 @@ def main():
                     rel = "Artwork/background.png"
                 elif low == "artwork/icon.png":
                     rel = "Artwork/icon.png"
+                elif low in ("artwork/icon.jpg", "artwork/icon.jpeg"):
+                    rel = "Artwork/icon.jpg"
                 files.append((p, rel))
     bundle_names = [rel for _p, rel in files]
     if len(bundle_names) != len(set(bundle_names)):
         return fail("duplicate bundle names after artwork canonicalisation")
     for _p, rel in files:
-        if rel.startswith("Artwork/background."):
+        if rel.startswith("Artwork/background.") or rel == "Artwork/icon.jpg":
             head = _p.read_bytes()[:8]
             ok = head.startswith(b"\xff\xd8\xff") if rel.endswith(".jpg") \
                 else head.startswith(b"\x89PNG")
@@ -182,7 +188,32 @@ def main():
         # icon.png the bundled medieval icon stays.
         icon_src = next((p for p, rel in files
                          if rel == "Artwork/icon.png"), None)
+        icon_jpg = next((p for p, rel in files
+                         if rel == "Artwork/icon.jpg"), None)
         icon_bytes = icon_src.read_bytes() if icon_src else None
+        if icon_bytes is None and icon_jpg is not None:
+            # Gabe's supplied artwork is a JPEG; iOS AppIcon files
+            # must be PNG, so centre-crop square + convert locally.
+            try:
+                from PIL import Image
+                import io
+                img = Image.open(icon_jpg).convert("RGB")
+                side = min(img.size)
+                if side < 120:
+                    return fail(f"Artwork/icon.jpg too small {img.size}"
+                                " (need >=120x120, 1024x1024 best)")
+                x = (img.width - side) // 2
+                y = (img.height - side) // 2
+                img = img.crop((x, y, x + side, y + side)).resize(
+                    (1024, 1024), Image.LANCZOS)
+                buf = io.BytesIO(); img.save(buf, "PNG")
+                icon_bytes = buf.getvalue()
+            except ImportError:
+                return fail("Artwork/icon.jpg needs Pillow to become "
+                            "the PNG home-screen icon: pip install "
+                            "pillow, then rerun (or supply icon.png)")
+            except Exception as e:
+                return fail(f"Artwork/icon.jpg unreadable: {e}")
         if icon_bytes is not None:
             info = png_info(icon_bytes)
             if info is None:

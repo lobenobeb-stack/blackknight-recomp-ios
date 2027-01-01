@@ -16,7 +16,7 @@ namespace bkr {
 struct EfbXfbPlan {
   uint32_t efb_w = 0, efb_h = 0;    // scaled EFB render target
   uint32_t xfb_w = 0, xfb_h = 0;    // presented XFB snapshot
-  uint32_t scale = 1;               // 1x or 2x only (launcher)
+  uint32_t scale = 1;               // 1x/2x/3x (upstream PC default 3x)
   uint32_t efb_bytes_per_row = 0;   // BGRA8, 256B-aligned for Metal
   uint32_t xfb_bytes_per_row = 0;
   bool valid = false;
@@ -29,7 +29,7 @@ inline EfbXfbPlan PlanEfbXfb(uint32_t guest_w, uint32_t guest_h,
                              uint32_t scale) {
   EfbXfbPlan p;
   if (!guest_w || !guest_h || guest_w > 640 || guest_h > 528) return p;
-  if (scale != 1 && scale != 2) return p;
+  if (scale < 1 || scale > 3) return p;
   p.scale = scale;
   p.xfb_w = guest_w; p.xfb_h = guest_h;
   p.efb_w = guest_w * scale; p.efb_h = guest_h * scale;

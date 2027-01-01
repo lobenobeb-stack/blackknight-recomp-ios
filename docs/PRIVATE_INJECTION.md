@@ -29,10 +29,15 @@
   `Artwork/` + `PrivateManifest.json` into a clean unsigned IPA and
   writes atomically (temp + rename; failures leave no corrupt IPA).
   Artwork names are canonicalised (`Background.JPG` ->
-  `Artwork/background.jpg`, `Icon.PNG` -> `Artwork/icon.png`) so the
+  `Artwork/background.jpg`, `Icon.PNG` -> `Artwork/icon.png`,
+  `Icon.JPG` -> `Artwork/icon.jpg`) so the
   medieval launcher always finds Gabe's background/icon override;
   without injected art the bundled medieval crimson/gold gradient +
-  medieval icon stay (never white/generic). Gabe's `icon.png`
+  medieval icon stay (never white/generic). The same supplied
+  picture can be both `background.jpg` and `icon.jpg`: a JPEG icon
+  is centre-cropped square and converted to PNG by the injector
+  (Pillow required: `pip install pillow`) because iOS loose
+  AppIcon files must be PNG. Gabe's icon
   (>=120x120, 1024x1024 best) replaces all loose `AppIcon*.png` and
   Info.plist is repointed at them (catalog `CFBundleIconName`
   dropped) so the home-screen icon is his. Refused: overwrite,
@@ -43,6 +48,6 @@
   checklist) refuses: missing/duplicate/unsafe entries, missing
   GameData/manifest/executable, manifest mismatch, disc images,
   missing or white/blank decoded icon (loose AppIcons +
-  `Artwork/icon.png`), plist-referenced icon with no file, invalid
+  `Artwork/icon.png|jpg`), plist-referenced icon with no file, invalid
   background header, non-arm64/non-Mach-O executable. Counts and
   hash prefixes only; contents are never printed or uploaded.

@@ -28,7 +28,9 @@ Generated code + adapter link here, never public CI:
 tools/private_build_mac.sh <generated-dir> <private-dir> [out-dir]
 ```
 Private dir = `GameData/` + `Artwork/background.jpg|png` +
-`Artwork/icon.png` + `manifest.json` (28819 functions,
+`Artwork/icon.png|jpg` (same supplied picture can be both;
+JPEG icon is centre-cropped/converted by the injector) +
+`manifest.json` (28819 functions,
 placeholder false). Script builds, injects medieval
 background/icon + GameData, verifies (white/missing icon,
 wrong region/hash/placeholder refused), outputs
@@ -41,6 +43,7 @@ Install private IPA via SideStore. Check in order:
 medieval icon (not white) -> launcher background -> Play
 Wii-disc tile -> title -> menu -> A/+START -> story/first
 level -> controls/audio/saves -> FPS/thermals.
-If it stalls, report the on-screen detail line exactly
-(stage, fps, FIFO/EFB/XFB, DI/IPC, KPAD, IRQ, uncovered PC).
+Play screen is clean: no diagnostics text. If boot is blocked
+it shows one plain line (e.g. placeholder build = no game code
+linked yet); that is the honest gate, not gameplay.
 Only first-level pass = playable claim.

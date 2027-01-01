@@ -30,7 +30,7 @@ int main() {
   assert(p.Advance(t) == 1);                    // resume, no jump
 
   auto nominal = PolicyForThermal(ThermalState::kNominal, false);
-  assert(nominal.internal_scale_cap == 2 && nominal.allow_native60);
+  assert(nominal.internal_scale_cap == 3 && nominal.allow_native60);
   assert(CappedScale(2, nominal) == 2);
   auto fair = PolicyForThermal(ThermalState::kFair, false);
   assert(fair.internal_scale_cap == 2 && !fair.warn_user);

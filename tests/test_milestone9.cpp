@@ -59,7 +59,7 @@ int main() {
   assert(p.xfb_w == 640 && p.efb_bytes_per_row == 5120);
   assert(p.xfb_bytes_per_row == 2560);
   assert(!bkr::PlanEfbXfb(641, 480, 1).valid);
-  assert(!bkr::PlanEfbXfb(640, 480, 3).valid);
+  assert(bkr::PlanEfbXfb(640, 480, 3).efb_w == 1920); assert(!bkr::PlanEfbXfb(640, 480, 4).valid);
   assert(!bkr::PlanEfbXfb(0, 480, 1).valid);
   uint8_t rgb[6] = {255, 0, 0, 0, 0, 255};  // red, blue
   uint8_t alpha[2] = {128, 255};
@@ -76,7 +76,7 @@ int main() {
   assert(bkr::Letterbox(0, 1080, true).w == 0);
   // Launcher settings seam.
   auto s = bkr::SanitizeLauncherSettings(3, true, "native60", 2.0, true);
-  assert(s.internal_scale == 1 && s.native60_requested);
+  assert(s.internal_scale == 3 && s.native60_requested);
   assert(s.touch_opacity == 1.0 && s.left_handed);
   assert(bkr::TargetFps(s, true) == 60);
   assert(bkr::TargetFps(s, false) == 30);  // not sustained -> original

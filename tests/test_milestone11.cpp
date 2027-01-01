@@ -49,7 +49,7 @@ int main() {
   assert(r.valid && r.efb_render_target && r.efb_shader_read);
   assert(r.depth_bits == 32 && r.sample_count == 1);
   assert(r.base.efb_w == 1280 && r.base.xfb_w == 640);
-  assert(!PlanRenderTextures(640, 480, 3).valid);
+  assert(PlanRenderTextures(640, 480, 3).valid); assert(!PlanRenderTextures(640, 480, 4).valid);
   assert(PlanEfbCopy(r, 0x100000, 320, 240, 6, false).valid);
   assert(!PlanEfbCopy(r, 0x100001, 320, 240, 6, false).valid);  // align
   assert(!PlanEfbCopy(r, 0x100000, 641, 240, 6, false).valid);  // rect

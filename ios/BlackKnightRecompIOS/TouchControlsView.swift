@@ -8,6 +8,7 @@ struct TouchControlsView: View {
     var opacity: Double
     var leftHanded: Bool
     var haptics: Bool = true
+    var sizeScale: Double = 1.0
 
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
@@ -34,10 +35,10 @@ struct TouchControlsView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                stick
+                stick.scaleEffect(sizeScale)
                     .position(x: leftHanded ? geo.size.width - 110 : 110,
                               y: geo.size.height - 110)
-                buttons
+                buttons.scaleEffect(sizeScale)
                     .position(x: leftHanded ? 110 : geo.size.width - 110,
                               y: geo.size.height - 110)
                 HStack(spacing: 16) {
@@ -47,7 +48,7 @@ struct TouchControlsView: View {
                     shoulder("GUARD")
                 }
                 .position(x: geo.size.width / 2, y: 44)
-                dpad.position(x: leftHanded ? geo.size.width - 110 : 110,
+                dpad.scaleEffect(sizeScale).position(x: leftHanded ? geo.size.width - 110 : 110,
                               y: geo.size.height - 270)
             }
             .opacity(opacity)

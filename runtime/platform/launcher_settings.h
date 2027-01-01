@@ -8,17 +8,19 @@
 #include <string>
 namespace bkr {
 struct LauncherSettings {
-  int internal_scale = 1;       // 1 or 2
+  int internal_scale = 1;       // 1, 2 or 3
   bool widescreen = true;
   bool native60_requested = false;  // original30 default
   double touch_opacity = 0.85;      // 0.2..1.0
   bool left_handed = false;
+  double volume = 1.0;          // 0..1 game audio
+  double touch_size = 1.0;      // 0.8..1.3 button scale
 };
 inline LauncherSettings SanitizeLauncherSettings(
     int scale, bool widescreen, const std::string& fps_mode,
     double opacity, bool left_handed) {
   LauncherSettings s;
-  s.internal_scale = (scale == 2) ? 2 : 1;
+  s.internal_scale = scale < 1 ? 1 : (scale > 3 ? 3 : scale);
   s.widescreen = widescreen;
   s.native60_requested = (fps_mode == "native60");
   if (!std::isfinite(opacity)) opacity = 0.85;
