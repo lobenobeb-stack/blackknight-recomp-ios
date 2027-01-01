@@ -57,6 +57,7 @@ targets:
         # generated dylib resolves via dynamic_lookup, even with
         # exported_symbols_list (Codemagic undefined-symbol proof).
         LLVM_LTO: "NO"
+        SWIFT_COMPILATION_MODE: singlefile
         # List form (shim first): a single space-joined string is
         # parsed inconsistently by XcodeGen/Xcode list settings.
         HEADER_SEARCH_PATHS:
@@ -71,11 +72,23 @@ targets:
         # m45: export runtime/ovr symbols so a locally cross-compiled
         # private generated dylib (injected on Gabe's PC, never in
         # CI) can resolve them via dynamic lookup at dlopen time.
+        OTHER_CFLAGS:
+          - "-fno-lto"
+        OTHER_CPLUSPLUSFLAGS:
+          - "-fno-lto"
         OTHER_LDFLAGS:
+          - "-fno-lto"
           - "-Wl,-export_dynamic"
           - "-Wl,-exported_symbols_list,$(SRCROOT)/exported_symbols.txt"
           - "-Wl,-u,_ZN3bkr13GuestBaseSlotEv"
           - "-Wl,-u,_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE"
+      configs:
+        Release:
+          LLVM_LTO: "NO"
+          OTHER_CFLAGS:
+            - "-fno-lto"
+          OTHER_CPLUSPLUSFLAGS:
+            - "-fno-lto"
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework

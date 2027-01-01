@@ -31,7 +31,7 @@ workflows:
           xcodebuild -project ios/BlackKnightRecompIOS.xcodeproj \
             -scheme BlackKnightRecompIOS -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO LLVM_LTO=NO \
             -derivedDataPath build-dd build
       - name: Verify .app (arm64, medieval icon, launcher) + package IPA
         script: |
