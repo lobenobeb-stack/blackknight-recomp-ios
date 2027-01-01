@@ -102,7 +102,7 @@ void QueueCb(uint32_t cb, uint32_t chan, uint32_t result) {
 namespace bkr {
 const HookDiagnostics& GetHookDiagnostics() { return g_diag; }
 void ResetHookDiagnostics() { g_diag = HookDiagnostics{}; }
-bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn) {
+__attribute__((visibility("default"), used)) bool RegisterPpcFunc(uint32_t guest_pc, PPCFunc fn) {
   if (!fn || g_funcs.count(guest_pc)) return false;
   g_funcs[guest_pc] = fn;
   return true;
@@ -878,7 +878,7 @@ OVR(KPADReadCore, 0x80574558) {
 // registers thunks and reads the guest base through these, so no
 // libc++ type (DispatchTable/unordered_map) crosses dlopen.
 namespace bkr {
-uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
+__attribute__((visibility("default"), used)) uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
 }  // namespace bkr
 extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_register(void* table, uint32_t pc,
                                       void* fn) {
@@ -890,6 +890,7 @@ extern "C" __attribute__((used, visibility("default")))
 void* const bkr_ovr_anchor[] = {
     (void*)&bkr_dispatch_register,
     (void*)&bkr::GuestBaseSlot,
+    (void*)&bkr::RegisterPpcFunc,
     // m47: every hook/global generated code references. The first
     // on-phone dlopen failed with _bkr_ppc_mem_fault not found:
     // -export_dynamic only exports symbols the linker kept, and

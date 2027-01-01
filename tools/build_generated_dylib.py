@@ -468,7 +468,7 @@ def main():
         compile_cmds.append(cmd)
     link_cmd = [ld64 or "ld64.lld", "-dylib", "-arch", "arm64",
                 "-platform_version", "ios", "15.0", "15.0",
-                "-undefined", "dynamic_lookup",
+                "-undefined", "dynamic_lookup", "-no_fixup_chains",
                 "-exported_symbol", "_bkr_generated_module_info",
                 "-install_name", f"@rpath/{DYLIB_NAME}",
                 "-o", str(out)] + [str(o) for o in objects]

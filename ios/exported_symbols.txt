@@ -63,3 +63,4 @@ _ovr_WPADSetDataFormat
 _ovr_WPADSetExtensionCallback
 _ovr_WPADSetSamplingCallback
 _ZN3bkr13GuestBaseSlotEv
+_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE
