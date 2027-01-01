@@ -48,6 +48,9 @@ for tool in ("generate_adapter.py", "make_manifest.py",
 chk(not list(root.rglob("generated_adapter.cpp")),
     "generated_adapter.cpp must never be in repo (private)")
 chk("GameController.framework" in yml, "project.yml GameController missing")
+chk("NS_ASSUME_NONNULL_BEGIN" in bridge_h and
+    "NS_ASSUME_NONNULL_END" in bridge_h,
+    "BKRBridge.h must declare nonnull returns (Swift String, not String?)")
 bridge_mm = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
 for sym in ("attachLayer", "tickPlayFrame", "setTouchA",
             "setControllerConnected", "RuntimeSession"):

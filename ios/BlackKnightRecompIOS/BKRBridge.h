@@ -6,6 +6,8 @@
 // execution, they never fake gameplay. No ISO importer anywhere.
 #import <Foundation/Foundation.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 @interface BKRBridge : NSObject
 + (NSString *)statusSummary;
 + (BOOL)runtimeSelfTest;
@@ -39,3 +41,5 @@
                         stickX:(double)stickX stickY:(double)stickY
                         rightX:(double)rightX rightY:(double)rightY;
 @end
+
+NS_ASSUME_NONNULL_END
