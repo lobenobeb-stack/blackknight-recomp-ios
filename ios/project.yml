@@ -69,6 +69,7 @@ targets:
         # CI) can resolve them via dynamic lookup at dlopen time.
         OTHER_LDFLAGS:
           - "-Wl,-export_dynamic"
+          - "-Wl,-exported_symbols_list,$(SRCROOT)/exported_symbols.txt"
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework

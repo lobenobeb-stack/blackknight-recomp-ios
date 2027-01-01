@@ -543,3 +543,12 @@ for needle in ("bkr_ppc_mem_fault", "ppc_call_indirect", "mmio_read32",
                "ppc_mtspr", "g_ppcIrqPending", 'used, visibility'):
     chk(hooks.count(needle) >= 2, f"m47 anchor missing {needle}")
 chk("generated/dylib-build/" in inj, "m47 injector cache ignore missing")
+# m48: explicit exported-symbols list + CI nm check. Strings in the
+# executable proved nothing; dyld needs the export trie.
+chk("_bkr_ppc_mem_fault" in (root / "ios/exported_symbols.txt").read_text(),
+    "m48 exported_symbols.txt missing _bkr_ppc_mem_fault")
+chk("exported_symbols_list" in (root / "ios/project.yml").read_text(),
+    "m48 project.yml exported_symbols_list missing")
+for ci in ("codemagic.yaml", ".github/workflows/ios.yml"):
+    chk("exported symbol" in (root / ci).read_text(),
+        f"m48 {ci} nm export check missing")

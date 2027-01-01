@@ -182,15 +182,15 @@ void ResetHookSessionState() {
 }
 }  // namespace bkr
 
-extern "C" void bkr_ppc_mem_fault(uint32_t ea, int) {
+extern "C" __attribute__((visibility("default"), used)) void bkr_ppc_mem_fault(uint32_t ea, int) {
   g_diag.mem_faults++;
   g_diag.last_mem_fault = ea;
 }
-extern "C" PPCFunc ppc_lookup(uint32_t addr) {
+extern "C" __attribute__((visibility("default"), used)) PPCFunc ppc_lookup(uint32_t addr) {
   auto it = g_funcs.find(addr);
   return it == g_funcs.end() ? nullptr : it->second;
 }
-extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base,
+extern "C" __attribute__((visibility("default"), used)) void ppc_call_indirect(PPCContext& ctx, uint8_t* base,
                                   uint32_t addr) {
   g_diag.indirect_calls++;
   if (PPCFunc f = ppc_lookup(addr)) { f(ctx, base); return; }
@@ -217,7 +217,7 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base,
   g_diag.last_uncovered_pc = addr;
   g_diag.last_uncovered_lr = ctx.lr;
 }
-extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
+extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
   g_diag.irq_checks++;
   // m37 guest self-clocking retrace: a guest blocked inside one
   // generated call polling VIGetRetraceCount / waiting on the VI
@@ -294,23 +294,23 @@ static void MmioWrite(uint32_t ea, uint32_t v, int width) {
     g_diag.last_mmio_fault = ea;
   }
 }
-extern "C" uint32_t mmio_read32(uint32_t ea) { return MmioRead(ea, 4); }
-extern "C" uint32_t mmio_read16(uint32_t ea) { return MmioRead(ea, 2); }
-extern "C" uint32_t mmio_read8(uint32_t ea) { return MmioRead(ea, 1); }
-extern "C" void mmio_write32(uint32_t ea, uint32_t v) {
+extern "C" __attribute__((visibility("default"), used)) uint32_t mmio_read32(uint32_t ea) { return MmioRead(ea, 4); }
+extern "C" __attribute__((visibility("default"), used)) uint32_t mmio_read16(uint32_t ea) { return MmioRead(ea, 2); }
+extern "C" __attribute__((visibility("default"), used)) uint32_t mmio_read8(uint32_t ea) { return MmioRead(ea, 1); }
+extern "C" __attribute__((visibility("default"), used)) void mmio_write32(uint32_t ea, uint32_t v) {
   MmioWrite(ea, v, 4);
 }
-extern "C" void mmio_write16(uint32_t ea, uint32_t v) {
+extern "C" __attribute__((visibility("default"), used)) void mmio_write16(uint32_t ea, uint32_t v) {
   MmioWrite(ea, v, 2);
 }
-extern "C" void mmio_write8(uint32_t ea, uint32_t v) {
+extern "C" __attribute__((visibility("default"), used)) void mmio_write8(uint32_t ea, uint32_t v) {
   MmioWrite(ea, v, 1);
 }
-extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t tbr) {
+extern "C" __attribute__((visibility("default"), used)) uint32_t ppc_mftb(PPCContext&, uint32_t tbr) {
   uint64_t tb = HostTb();
   return tbr == 269 ? (uint32_t)(tb >> 32) : (uint32_t)tb;
 }
-extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr) {
+extern "C" __attribute__((visibility("default"), used)) uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr) {
   g_diag.spr_reads++;
   switch (spr) {
     case 18: return ctx.dsisr;
@@ -341,7 +341,7 @@ extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr) {
       return 0;
   }
 }
-extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr,
+extern "C" __attribute__((visibility("default"), used)) void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr,
                           uint32_t v) {
   g_diag.spr_writes++;
   switch (spr) {
@@ -400,16 +400,16 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr,
       break;
   }
 }
-extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v) {
+extern "C" __attribute__((visibility("default"), used)) void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v) {
   uint32_t old = ctx.msr;
   ctx.msr = v;
   if ((v & 0x8000u) && !(old & 0x8000u) && g_ppcIrqPending)
     ppc_check_irq(ctx, base);
 }
-extern "C" void ppc_sc(PPCContext&, uint8_t*, uint32_t) {
+extern "C" __attribute__((visibility("default"), used)) void ppc_sc(PPCContext&, uint8_t*, uint32_t) {
   g_diag.sc_calls++;  // SDK cache-sync syscall: nothing to do
 }
-extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base) {
+extern "C" __attribute__((visibility("default"), used)) void ppc_rfi(PPCContext& ctx, uint8_t* base) {
   g_diag.rfi_calls++;
   ctx.msr = ctx.srr1;
   uint32_t t = ctx.srr0;
@@ -420,7 +420,7 @@ extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base) {
   g_diag.last_uncovered_pc = t;
   g_diag.last_uncovered_lr = ctx.lr;
 }
-extern "C" void ppc_trap(PPCContext&, uint8_t*, uint32_t, uint32_t to,
+extern "C" __attribute__((visibility("default"), used)) void ppc_trap(PPCContext&, uint8_t*, uint32_t, uint32_t to,
                          uint32_t a, uint32_t b) {
   int32_t sa = (int32_t)a, sb = (int32_t)b;
   if (((to & 16) && sa < sb) || ((to & 8) && sa > sb) ||
@@ -428,13 +428,13 @@ extern "C" void ppc_trap(PPCContext&, uint8_t*, uint32_t, uint32_t to,
       ((to & 1) && a > b))
     g_diag.traps++;
 }
-extern "C" void ppc_illegal(PPCContext&, uint8_t*, uint32_t addr,
+extern "C" __attribute__((visibility("default"), used)) void ppc_illegal(PPCContext&, uint8_t*, uint32_t addr,
                             uint32_t insn) {
   g_diag.illegal++;
   g_diag.last_illegal_pc = addr;
   g_diag.last_illegal_insn = insn;
 }
-extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
+extern "C" __attribute__((visibility("default"), used)) void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
                          uint32_t rd, uint32_t nb) {
   if (nb == 0) nb = 32;
   uint32_t r = rd - 1, i = 0;
@@ -444,7 +444,7 @@ extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
     i = (i + 8) & 31; ea++; nb--;
   }
 }
-extern "C" void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
+extern "C" __attribute__((visibility("default"), used)) void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
                           uint32_t rs, uint32_t nb) {
   if (nb == 0) nb = 32;
   uint32_t r = rs - 1, i = 0;
@@ -454,7 +454,7 @@ extern "C" void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t ea,
     i = (i + 8) & 31; ea++; nb--;
   }
 }
-extern "C" void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
+extern "C" __attribute__((visibility("default"), used)) void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
                          uint32_t rd) {
   for (uint32_t k = 0; k < ctx.xer_bc; k++) {
     uint32_t reg = (rd + k / 4) & 31;
@@ -462,7 +462,7 @@ extern "C" void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
     ctx.r[reg] |= ld8(base, ea + k) << (24 - 8 * (k & 3));
   }
 }
-extern "C" void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
+extern "C" __attribute__((visibility("default"), used)) void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
                           uint32_t rs) {
   for (uint32_t k = 0; k < ctx.xer_bc; k++) {
     uint32_t reg = (rs + k / 4) & 31;
@@ -471,14 +471,14 @@ extern "C" void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t ea,
 }
 // Host approximations; exact Gekko estimate tables are a stated
 // gate (upstream cpu.cpp tables, Dolphin-derived).
-extern "C" double ppc_fres(double v) { return 1.0 / v; }
-extern "C" double ppc_frsqrte(double v) { return 1.0 / std::sqrt(v); }
+extern "C" __attribute__((visibility("default"), used)) double ppc_fres(double v) { return 1.0 / v; }
+extern "C" __attribute__((visibility("default"), used)) double ppc_frsqrte(double v) { return 1.0 / std::sqrt(v); }
 
 // ------------------------------------------------------------- ovr_*
 // The 33 overrides generated ppc_recomp.h declares for RENE8P.
 // Guest PCs (USA) from upstream game_addrs.inc, for diagnostics.
 #define OVR(name, pc) \
-  extern "C" void ovr_##name([[maybe_unused]] PPCContext& ctx, uint8_t* base)
+  extern "C" __attribute__((visibility("default"), used)) void ovr_##name([[maybe_unused]] PPCContext& ctx, uint8_t* base)
 namespace {
 void Unimplemented(uint32_t pc) {
   g_diag.ovr_unimplemented++;
@@ -880,7 +880,7 @@ OVR(KPADReadCore, 0x80574558) {
 namespace bkr {
 uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
 }  // namespace bkr
-extern "C" bool bkr_dispatch_register(void* table, uint32_t pc,
+extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_register(void* table, uint32_t pc,
                                       void* fn) {
   if (!table || !fn) return false;
   return ((bkr::DispatchTable*)table)->Register(

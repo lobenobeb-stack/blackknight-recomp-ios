@@ -47,6 +47,7 @@ jobs:
           plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconFiles.0 raw -o - "$APP/Info.plist" | grep -qx AppIcon60x60 || { echo "ERROR: Info.plist CFBundleIcons/CFBundlePrimaryIcon/AppIcon60x60 missing (white icon)"; plutil -p "$APP/Info.plist"; exit 1; }
           grep -a -q "BLACK KNIGHT medieval launcher" "$APP/BlackKnightRecompIOS" || { echo "ERROR: medieval launcher marker missing from executable"; exit 1; }
           grep -a -q "Standalone native port" "$APP/BlackKnightRecompIOS" || { echo "ERROR: launcher standalone text missing from executable"; exit 1; }
+          for sym in _bkr_ppc_mem_fault _bkr_dispatch_register _ppc_call_indirect _mmio_read32 _ovr_WPADRead; do nm -gU "$APP/BlackKnightRecompIOS" | grep -q " $sym$" || { echo "ERROR: exported symbol $sym missing (generated dylib dlopen would fail)"; nm -gU "$APP/BlackKnightRecompIOS" | head -50; exit 1; }; done
           rm -rf Payload BlackKnightRecompIOS-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/

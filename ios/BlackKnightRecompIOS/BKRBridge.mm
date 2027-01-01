@@ -393,7 +393,7 @@ NSString* StageName(bkr::BootStage s) {
     } else {
       dlerror();  // clear stale error
       void* handle = dlopen(dylibPath.UTF8String,
-                            RTLD_NOW | RTLD_LOCAL);
+                            RTLD_NOW | RTLD_GLOBAL);
       if (!handle) {
         const char* e = dlerror();
         dylibProblem = [NSString stringWithFormat:
