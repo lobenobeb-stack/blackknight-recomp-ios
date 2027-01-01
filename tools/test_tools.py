@@ -230,12 +230,26 @@ with tempfile.TemporaryDirectory() as td:
             "assert(bkr::PpcFuncCount()==3);"
             "return 0; }\n")
         exe = td / "adapter_test"
+        # upstream_hooks.cpp calls bkr::FiberInit/FiberSwitch. Its
+        # weak declarations resolve to null on ELF, but Mach-O
+        # (Codemagic macOS arm64) still requires the symbols at link
+        # time, so link the real fiber backend here exactly like
+        # CMake/project.yml do: fiber.cpp always (ucontext/stub on
+        # non-ARM64 hosts), plus the AAPCS64 asm fiber.cpp calls
+        # into (bkr_fiber_switch/trampoline) on arm64/aarch64.
+        import platform
+        runtime = root.parent / "runtime"
+        fiber_sources = [str(runtime / "platform/ios/fiber.cpp")]
+        if platform.machine().lower() in ("arm64", "aarch64"):
+            fiber_sources.append(
+                str(runtime / "platform/ios/fiber_arm64.S"))
         r = subprocess.run(
-            [cxx, "-std=c++17", "-I", str(root.parent / "runtime"),
+            [cxx, "-std=c++17", "-I", str(runtime),
              "-I", str(gen), str(main),
              str(gen / "generated_adapter.cpp"),
              str(gen / "ppc_recomp.0.cpp"), str(gen / "ovr.cpp"),
-             str(root.parent / "runtime/cpu/upstream_hooks.cpp"),
+             str(runtime / "cpu/upstream_hooks.cpp"),
+             *fiber_sources,
              "-o", str(exe)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         r = subprocess.run([str(exe)], capture_output=True, text=True)

@@ -243,6 +243,17 @@ for needle in ("png_info", "white/blank", "executable_arm64",
 for needle in ("background.jpg", "PrivateManifest.json", "white/blank",
                "os.replace", "disc image"):
     chk(needle in inject, f"inject_private missing {needle}")
+# Codemagic macOS arm64 regression: test_tools links
+# upstream_hooks.cpp standalone; Mach-O does not null-resolve its
+# weak FiberInit/FiberSwitch declarations like ELF, so the test
+# compile must link fiber.cpp (+ fiber_arm64.S on arm64).
+test_tools = (root / "tools/test_tools.py").read_text()
+for needle in ("platform/ios/fiber.cpp", "platform/ios/fiber_arm64.S",
+               "platform.machine()", '"arm64"', '"aarch64"',
+               "*fiber_sources"):
+    chk(needle in test_tools,
+        f"test_tools fiber link missing {needle} "
+        "(Codemagic arm64 undefined FiberInit/FiberSwitch)")
 # No triangle/JIT/importer/entitlements anywhere in app shell+spec.
 shell = launcher + touch + game_view + yml + str(plist)
 for banned in ("drawPrimitives(type: .triangle", "MetalSpikeView",

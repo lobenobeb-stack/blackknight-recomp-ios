@@ -16,9 +16,12 @@
 #include "../kernel/guest_memory.h"
 #include "../platform/ios/fiber.h"
 #include <memory>
-// Weak fiber symbols: the real build links fiber.cpp (+arm64 asm);
-// standalone synthetic links of this TU (tools/test_tools.py) do
-// not, and must still link with context switching counted off.
+// Weak fiber symbols: every real/synthetic link of this TU links
+// fiber.cpp (+arm64 asm on arm64) -- CMake OBJECT lib, project.yml,
+// and tools/test_tools.py. Weak only lets FiberBackendAvailable()
+// probe for a backend; Mach-O does not null-resolve weak
+// declarations, so omitting fiber.cpp is an undefined-symbol link
+// error on macOS arm64 (Codemagic), not a counted-off fallback.
 namespace bkr {
 void FiberInit(Fiber&, uint8_t*, size_t, void (*)(void*), void*)
     __attribute__((weak));
