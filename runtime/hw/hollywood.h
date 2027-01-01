@@ -32,6 +32,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,10 @@ struct HollywoodStats {
   uint64_t pe_tokens = 0, pe_finishes = 0;
   uint64_t ar_dma_transfers = 0, ar_dma_bytes = 0, ar_dma_errors = 0;
   uint32_t last_di_cmd = 0;
+  // m63 AX/DSP mailbox diagnostics.
+  uint64_t dsp_mails_in = 0, dsp_mails_out = 0, dsp_mails_unknown = 0;
+  uint64_t ax_cmdlists = 0, ax_cmdlists_unprocessed = 0;
+  uint32_t last_dsp_mail = 0;
 };
 struct Hollywood {
   // Session callbacks (real subsystems; null = counted no-op).
@@ -76,6 +81,9 @@ struct Hollywood {
     pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
     ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
+    dsp_out_queue_.clear();
+    dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
+    ax_initialized_ = false;
     ai_sample_count_ = 0; ai_acc_ = 0;
     cp_idle_ = false;
     // ARAM contents survive a session restart like hardware RAM
@@ -149,7 +157,19 @@ struct Hollywood {
     }
     if (block == 0x005000) {  // DSP
       if (off == 0x00) { v = dsp_mail_out_ & ~0x80000000u; return true; }
-      if (off == 0x04) { v = dsp_mail_in_; return true; }
+      if (off == 0x04) {
+        // DSP->CPU mailbox: set bit = mail valid (WiiBrew
+        // Hardware/DSP). 32-bit read pops (DSPReadMailFromDSP);
+        // 16-bit hi read peeks (DSPCheckMailFromDSP), lo pops.
+        v = dsp_out_queue_.empty()
+            ? 0 : (dsp_out_queue_.front() | 0x80000000u);
+        if (!dsp_out_queue_.empty() &&
+            (width == 4 || (width == 2 && (ea & 2u)))) {
+          dsp_out_queue_.pop_front();
+          stats.dsp_mails_out++;
+        }
+        return true;
+      }
     }
     if (block == 0x006000 && off == 0xC08) {  // AISCNT
       v = ai_sample_count_;
@@ -221,10 +241,19 @@ struct Hollywood {
     } else if (block == 0x006000 && off == 0x1C && (merged & 1u)) {
       DiTransfer();
     } else if (block == 0x005000 && off == 0x00) {
-      // DSP mailbox: hardware acks by clearing the busy bit; the
-      // response mailbox carries no fake command result.
+      // m63 CPU->DSP mailbox (WiiBrew Hardware/DSP: set bit in
+      // IN_H must be set for DSP to accept). 32-bit write sends
+      // at once; 16-bit hi/lo pair sends on the lo write.
       dsp_mail_out_ = merged;
-      stats.generic_regs++;  // DSP ucode handshake is a stated gate
+      if (width == 4) {
+        if (merged & 0x80000000u) DspMailIn(merged);  // set bit is part of mail values (CDD1/BABE)
+      } else if (width == 2 && !(ea & 2u)) {
+        dsp_mail_hi_ = (uint16_t)(merged >> 16);
+        dsp_mail_hi_set_ = (merged & 0x80000000u) != 0;
+      } else if (width == 2 && (ea & 2u) && dsp_mail_hi_set_) {
+        dsp_mail_hi_set_ = false;
+        DspMailIn((uint32_t(dsp_mail_hi_) << 16) | (merged & 0xFFFFu));
+      }
     } else if (block == 0x005000 && off == 0x08) {
       // DSPCR lo16 (WiiBrew Hardware/DSP): AIDINT bit3, ARINT
       // bit5, DSPINT bit7 are write-1-to-clear; masks bit4/6/8.
@@ -362,6 +391,48 @@ struct Hollywood {
     UpdateIrq();
   }
   void UpdateIrq() { if (on_irq) on_irq(pi_.pending()); }
+  // m63 AX/DSP mail protocol (Dolphin DSPHLE AX patterns, GPL,
+  // credited in docs/BOOT_SOURCES.md; no code copied): task mails
+  // CDD10001 new ucode / CDD10002 reset / CDD10003 continue /
+  // CDD10004 resume, BABE<size> then cmdlist address; DSP replies
+  // DCD10000 init / DCD10003 yield / DCD10004 resume + DSPINT.
+  // Cmdlists are captured+counted but voice PB processing is NOT
+  // implemented yet (ax_cmdlists_unprocessed): yield unblocks the
+  // guest audio thread honestly as a stated gap, AX voices stay
+  // silent rather than faking samples. AI DMA PCM path is real.
+  void DspPushMail(uint32_t mail) {
+    dsp_out_queue_.push_back(mail);
+    regs_[0x005008] |= 0x0080u;  // DSPINT
+    RefreshLevels();
+  }
+  void DspMailIn(uint32_t mail) {
+    stats.dsp_mails_in++;
+    stats.last_dsp_mail = mail;
+    if (dsp_expect_cmdlist_) {
+      dsp_expect_cmdlist_ = false;
+      stats.ax_cmdlists++;
+      stats.ax_cmdlists_unprocessed++;
+      DspPushMail(0xDCD10003u);  // DSP_YIELD: work end
+    } else if (dsp_expect_ucode_) {
+      dsp_expect_ucode_ = false;
+      ax_initialized_ = true;
+      DspPushMail(0xDCD10000u);  // DSP_INIT after ucode upload
+    } else if (mail == 0xCDD10001u) {
+      dsp_expect_ucode_ = true;
+    } else if (mail == 0xCDD10002u) {
+      dsp_out_queue_.clear();
+      ax_initialized_ = false;
+      DspPushMail(0xDCD10000u);  // ROM boot mail after reset
+    } else if (mail == 0xCDD10003u) {
+      // continue: CPU does not wait for an ack
+    } else if (mail == 0xCDD10004u) {
+      DspPushMail(0xDCD10004u);  // resume ack
+    } else if ((mail & 0xFFFF0000u) == 0xBABE0000u) {
+      dsp_expect_cmdlist_ = true;
+    } else {
+      stats.dsp_mails_unknown++;
+    }
+  }
   void DiTransfer() {
     uint32_t cmd = Reg(0x006008);       // DICMDBUF0
     uint32_t word_off = Reg(0x00600C);  // DICMDBUF1 (offset >> 2)
@@ -441,6 +512,11 @@ struct Hollywood {
   bool pe_token_status_ = false, pe_finish_status_ = false;
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
+  std::deque<uint32_t> dsp_out_queue_;
+  uint16_t dsp_mail_hi_ = 0;
+  bool dsp_mail_hi_set_ = false;
+  bool dsp_expect_cmdlist_ = false, dsp_expect_ucode_ = false;
+  bool ax_initialized_ = false;
   uint32_t ai_sample_count_ = 0;
   uint32_t ai_acc_ = 0;
   bool cp_idle_ = false;

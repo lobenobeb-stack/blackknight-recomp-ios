@@ -45,10 +45,13 @@ class MetalRenderer final : public IVideoBackend {
     layer_.device = device_;
     layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer_.framebufferOnly = YES;
-    vertex_buf_ = [device_ newBufferWithLength:kRingBytes
-                                       options:MTLResourceStorageModeShared];
-    index_buf_ = [device_ newBufferWithLength:kRingBytes
-                                      options:MTLResourceStorageModeShared];
+    // m63 triple-sliced upload buffers (one per in-flight CB).
+    for (size_t i = 0; i < SlicedRingBuffer::kSlices; i++) {
+      vertex_bufs_[i] = [device_ newBufferWithLength:kRingBytes
+                                             options:MTLResourceStorageModeShared];
+      index_bufs_[i] = [device_ newBufferWithLength:kRingBytes
+                                            options:MTLResourceStorageModeShared];
+    }
     // 1x1 white fallback texture so untextured draws sample safely.
     MTLTextureDescriptor* td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -84,7 +87,17 @@ class MetalRenderer final : public IVideoBackend {
       return [device_ newTextureWithDescriptor:d];
     };
     efb_tex_ = make_target(efb_w_, efb_h_);
-    xfb_tex_ = make_target(xfb_w_, xfb_h_);
+    // m63 XFB shared storage so CopyEfbToXfb can read pixels back
+    // for guest-RAM YUV422 writeback (private = no CPU read).
+    {
+      MTLTextureDescriptor* d = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                       width:xfb_w_ height:xfb_h_
+                                   mipmapped:NO];
+      d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      d.storageMode = MTLStorageModeShared;
+      xfb_tex_ = [device_ newTextureWithDescriptor:d];
+    }
     // m37 depth target: GX draws previously encoded with no depth
     // attachment at all (painter's order for 3D level geometry).
     {
@@ -97,7 +110,7 @@ class MetalRenderer final : public IVideoBackend {
       depth_tex_ = [device_ newTextureWithDescriptor:d];
     }
     efb_needs_clear_ = true; xfb_valid_ = false; xfb_dirty_ = true;
-    if (!vertex_buf_ || !index_buf_ || !white_tex_ || !sampler_ ||
+    if (!vertex_bufs_[0] || !index_bufs_[0] || !white_tex_ || !sampler_ ||
         !efb_tex_ || !xfb_tex_ || !depth_tex_) return false;
     if (!in_flight_) in_flight_ = dispatch_semaphore_create(3);
     WarmUpPipelines();  // loading-screen shader warm-up (real)
@@ -201,7 +214,8 @@ class MetalRenderer final : public IVideoBackend {
         pending_.push_back({plan[i], q.cmds()[i]});
   }
 
-  bool CopyEfbToXfb(const EfbCopyRequest& req) override {
+  bool CopyEfbToXfb(const EfbCopyRequest& req,
+                    XfbPixels* out = nullptr) override {
     if (!req.valid || !queue_ || !efb_tex_ || !xfb_tex_) {
       stats_.efb_copy_rejected++;
       return false;
@@ -238,6 +252,22 @@ class MetalRenderer final : public IVideoBackend {
                                   0, 1});
     [enc endEncoding];
     [cb commit];
+    if (out && req.dest_address) {
+      // Guest-RAM writeback needs the copied rect now; waiting
+      // for this CB is the honest sync (hardware copy is ordered
+      // before later guest reads). Rect may be partial: read the
+      // rect region of the shared XFB texture.
+      [cb waitUntilCompleted];
+      out->width = req.width; out->height = req.height;
+      out->stride_bytes = req.width * 4;
+      out->bgra.assign(size_t(out->stride_bytes) * req.height, 0);
+      [xfb_tex_ getBytes:out->bgra.data()
+             bytesPerRow:out->stride_bytes
+              fromRegion:MTLRegionMake2D(req.src_x, req.src_y,
+                                         req.width, req.height)
+             mipmapLevel:0];
+      out->valid = true;
+    }
     xfb_valid_ = true; xfb_dirty_ = true;
     stats_.efb_copies++;
     stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
@@ -318,8 +348,9 @@ class MetalRenderer final : public IVideoBackend {
     pipelines_.clear();
     textures_.clear();
     pending_.clear();
-    vertex_buf_ = nil;
-    index_buf_ = nil;
+    for (size_t i = 0; i < SlicedRingBuffer::kSlices; i++) {
+      vertex_bufs_[i] = nil; index_bufs_[i] = nil;
+    }
     white_tex_ = nil;
     sampler_ = nil;
     efb_tex_ = nil; xfb_tex_ = nil; depth_tex_ = nil;
@@ -356,8 +387,10 @@ class MetalRenderer final : public IVideoBackend {
         [cb renderCommandEncoderWithDescriptor:pass];
     [enc setViewport:MTLViewport{0, 0, (double)efb_w_, (double)efb_h_,
                                  0, 1}];
-    vertex_ring_.ResetFrame();
-    index_ring_.ResetFrame();
+    // m63 rotate slices; semaphore wait in Copy/Present bounds
+    // in-flight CBs to kSlices, so the reused slice is finished.
+    vertex_ring_.Advance();
+    index_ring_.Advance();
     for (auto& item : pending_) EncodeDraw(enc, item.first, item.second);
     pending_.clear();
     [enc endEncoding];
@@ -503,7 +536,8 @@ fragment float4 bkr_present_fragment(
     size_t vbytes = cmd.vertices.size() * sizeof(GxVertex);
     size_t voff = vertex_ring_.Alloc(vbytes);
     if (voff == SIZE_MAX) return;
-    std::memcpy((uint8_t*)vertex_buf_.contents + voff, cmd.vertices.data(),
+    std::memcpy((uint8_t*)vertex_bufs_[vertex_ring_.slice()].contents + voff,
+                cmd.vertices.data(),
                 vbytes);
     std::vector<uint32_t> indices =
         ExpandIndices(cmd.prim, cmd.vertex_count, 0);
@@ -511,7 +545,8 @@ fragment float4 bkr_present_fragment(
     size_t ibytes = indices.size() * sizeof(uint32_t);
     size_t ioff = index_ring_.Alloc(ibytes);
     if (ioff == SIZE_MAX) return;
-    std::memcpy((uint8_t*)index_buf_.contents + ioff, indices.data(), ibytes);
+    std::memcpy((uint8_t*)index_bufs_[index_ring_.slice()].contents + ioff,
+                indices.data(), ibytes);
 
     VSUniforms vu{};
     for (int i = 0; i < 4; i++) vu.mvp[i * 4 + i] = 1.0f;  // identity MVP
@@ -569,7 +604,8 @@ fragment float4 bkr_present_fragment(
                        : cmd.cull_mode == 2 ? MTLCullModeBack
                                             : MTLCullModeNone];
     }
-    [enc setVertexBuffer:vertex_buf_ offset:voff atIndex:0];
+    [enc setVertexBuffer:vertex_bufs_[vertex_ring_.slice()]
+                  offset:voff atIndex:0];
     [enc setVertexBytes:&vu length:sizeof(vu) atIndex:1];
     [enc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
     uint32_t textures = plan.key.ps.texture_count;
@@ -598,7 +634,7 @@ fragment float4 bkr_present_fragment(
     [enc drawIndexedPrimitives:type
                     indexCount:indices.size()
                      indexType:MTLIndexTypeUInt32
-                   indexBuffer:index_buf_
+                   indexBuffer:index_bufs_[index_ring_.slice()]
              indexBufferOffset:ioff];
     stats_.encoded_draws++;
   }
@@ -611,13 +647,13 @@ fragment float4 bkr_present_fragment(
                      std::pair<id<MTLTexture>, id<MTLSamplerState>>>
       textures_;
   std::vector<std::pair<PlannedDraw, DrawCmd>> pending_;
-  RingBuffer vertex_ring_{kRingBytes};
-  RingBuffer index_ring_{kRingBytes};
+  SlicedRingBuffer vertex_ring_{kRingBytes};
+  SlicedRingBuffer index_ring_{kRingBytes};
   FrameStats stats_{};
   id<MTLDevice> device_ = nil;
   id<MTLCommandQueue> queue_ = nil;
-  id<MTLBuffer> vertex_buf_ = nil;
-  id<MTLBuffer> index_buf_ = nil;
+  id<MTLBuffer> vertex_bufs_[SlicedRingBuffer::kSlices] = {};
+  id<MTLBuffer> index_bufs_[SlicedRingBuffer::kSlices] = {};
   id<MTLTexture> white_tex_ = nil;
   id<MTLSamplerState> sampler_ = nil;
   id<MTLTexture> efb_tex_ = nil, xfb_tex_ = nil, depth_tex_ = nil;

@@ -233,4 +233,32 @@ class RingBuffer {
  private:
   size_t cap_, head_ = 0;
 };
+// m63 triple-sliced ring: one slice per in-flight command buffer
+// (semaphore bounds CBs to 3). CPU writes slice N while GPU may
+// still read N-1/N-2; a slice is reused only after Advance wraps,
+// by which point the semaphore wait guarantees its CB finished.
+// Before: single buffer ResetFrame+memcpy raced GPU reads.
+class SlicedRingBuffer {
+ public:
+  static constexpr size_t kSlices = 3;
+  explicit SlicedRingBuffer(size_t slice_capacity)
+      : slice_cap_(slice_capacity) {}
+  size_t slice() const { return slice_; }
+  size_t slice_capacity() const { return slice_cap_; }
+  // Advance to next slice and reset its allocator. Returns slice.
+  size_t Advance() {
+    slice_ = (slice_ + 1) % kSlices;
+    rings_[slice_].ResetFrame();
+    return slice_;
+  }
+  size_t Alloc(size_t bytes) { return rings_[slice_].Alloc(bytes); }
+  size_t used() const { return rings_[slice_].used(); }
+
+ private:
+  size_t slice_cap_;
+  size_t slice_ = 0;
+  RingBuffer rings_[kSlices] = {RingBuffer(slice_cap_),
+                                RingBuffer(slice_cap_),
+                                RingBuffer(slice_cap_)};
+};
 }  // namespace bkr

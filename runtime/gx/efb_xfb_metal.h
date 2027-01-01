@@ -12,6 +12,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <vector>
 namespace bkr {
 struct EfbXfbPlan {
   uint32_t efb_w = 0, efb_h = 0;    // scaled EFB render target
@@ -108,6 +109,35 @@ inline EfbCopyRequest PlanEfbCopy(uint64_t sequence, uint32_t src_x,
   r.height = height > 528 - src_y ? 528 - src_y : height;
   r.valid = r.width && r.height;
   return r;
+}
+// m63 guest-RAM XFB writeback: backend readback of the copied
+// rect (BGRA8, guest-size). Session encodes YUV422 into guest RAM
+// at dest_address so guest code reading its XFB (effects, capture,
+// VI origin double-buffer) sees the frame hardware would have
+// written. Invalid = backend cannot read back (counted, not faked).
+struct XfbPixels {
+  std::vector<uint8_t> bgra;
+  uint32_t width = 0, height = 0, stride_bytes = 0;
+  bool valid = false;
+};
+// BGRA8 rect -> RGB888 packed (gx_yuv422_encode input). Odd width
+// duplicates last pixel (hardware YUV422 pair), matching softfb.
+inline bool BgraToRgb(const XfbPixels& px, std::vector<uint8_t>& rgb,
+                      uint32_t& even_width) {
+  if (!px.valid || !px.width || !px.height) return false;
+  if (px.stride_bytes < px.width * 4) return false;
+  if (px.bgra.size() < size_t(px.stride_bytes) * (px.height - 1) +
+                           size_t(px.width) * 4) return false;
+  even_width = px.width + (px.width & 1);
+  rgb.assign(size_t(even_width) * px.height * 3, 0);
+  for (uint32_t y = 0; y < px.height; y++)
+    for (uint32_t x = 0; x < even_width; x++) {
+      uint32_t sx = x < px.width ? x : px.width - 1;
+      const uint8_t* s = &px.bgra[size_t(y) * px.stride_bytes + sx * 4];
+      uint8_t* d = &rgb[(size_t(y) * even_width + x) * 3];
+      d[0] = s[2]; d[1] = s[1]; d[2] = s[0];
+    }
+  return true;
 }
 enum class PresentKind : uint8_t {
   kBlankMedieval,  // no XFB yet: clear only, medieval panel explains

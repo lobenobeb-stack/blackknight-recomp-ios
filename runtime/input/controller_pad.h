@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include "input.h"
 #include "motion_synth.h"
 #include "touch_pad.h"
@@ -78,27 +79,66 @@ inline PadState MergePads(const PadState& touch, const PadState& pad) {
 // states set from the shell (Swift/bridge), merged on Poll.
 class MergedInputSource : public IInputSource {
  public:
-  void SetTouch(const TouchInput& t) { touch_ = t; }
-  void SetController(const ControllerInput& c) { controller_ = c; }
+  // m63: Set* runs on the main/UI thread, Poll on the guest
+  // thread. Mutex guards the structs (was a plain data race), and
+  // rising button edges latch until the next Poll so a short
+  // A/+START tap that presses+releases between guest polls still
+  // reaches WPAD/KPAD (title/menu advance). Swing latches too.
+  void SetTouch(const TouchInput& t) {
+    std::lock_guard<std::mutex> lock(mu_);
+    uint16_t now = TouchButtons(t);
+    latched_buttons_ |= now & ~prev_touch_buttons_;
+    prev_touch_buttons_ = now;
+    if (t.swing) latched_swing_ = true;
+    touch_ = t;
+  }
+  void SetController(const ControllerInput& c) {
+    std::lock_guard<std::mutex> lock(mu_);
+    uint16_t now = c.connected ? ControllerButtons(c) : 0;
+    latched_buttons_ |= now & ~prev_pad_buttons_;
+    prev_pad_buttons_ = now;
+    if (c.connected && c.right_shoulder && !prev_right_shoulder_)
+      latched_swing_ = true;
+    prev_right_shoulder_ = c.connected && c.right_shoulder;
+    controller_ = c;
+  }
   PadState Poll() override {
-    polls++;
-    // m35: held swing must pulse once, not retrigger every frame.
-    // Touch swing is consumed once; controller right-shoulder is
-    // edge-detected here (Swift polls held state at 60Hz).
-    if (controller_.right_shoulder && !prev_right_shoulder_)
-      controller_.swing_pressed = true;
-    prev_right_shoulder_ = controller_.right_shoulder;
-    PadState t = TouchToPad(touch_, touch_motion_);
-    PadState c = ControllerToPad(controller_, pad_motion_);
-    touch_.swing = false;
-    controller_.swing_pressed = false;
-    return MergePads(t, c);
+    TouchInput touch; ControllerInput controller;
+    uint16_t latched; bool swing;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      polls++;
+      touch = touch_; controller = controller_;
+      latched = latched_buttons_; latched_buttons_ = 0;
+      swing = latched_swing_; latched_swing_ = false;
+    }
+    if (swing) touch.swing = true;
+    PadState t = TouchToPad(touch, touch_motion_);
+    controller.swing_pressed = false;  // swing via touch motion once
+    PadState c = ControllerToPad(controller, pad_motion_);
+    PadState m = MergePads(t, c);
+    m.buttons |= latched;
+    m.connected = true;
+    return m;
   }
   uint64_t polls = 0;
 
  private:
+  static uint16_t TouchButtons(const TouchInput& t) {
+    MotionSynth dummy; TouchInput copy = t; copy.swing = false;
+    return TouchToPad(copy, dummy).buttons;
+  }
+  static uint16_t ControllerButtons(const ControllerInput& c) {
+    MotionSynth dummy; ControllerInput copy = c;
+    copy.swing_pressed = false;
+    return ControllerToPad(copy, dummy).buttons;
+  }
+  std::mutex mu_;
   TouchInput touch_{};
   ControllerInput controller_{};
+  uint16_t latched_buttons_ = 0;
+  uint16_t prev_touch_buttons_ = 0, prev_pad_buttons_ = 0;
+  bool latched_swing_ = false;
   bool prev_right_shoulder_ = false;
   MotionSynth touch_motion_, pad_motion_;
 };

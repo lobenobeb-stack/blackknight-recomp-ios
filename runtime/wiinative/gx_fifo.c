@@ -610,6 +610,11 @@ static void finish_draw_record(gx_draw_record *record,
                                size_t source_vertices,
                                size_t vertex_start, size_t vertex_count,
                                const gx_vertex *parsed) {
+    record->stream_index =
+        state->stat_draws_by_primitive[0] +
+        state->stat_draws_by_primitive[1] +
+        state->stat_draws_by_primitive[2] +
+        state->stat_draws_by_primitive[3];
     record->vertex_start = vertex_start;
     record->vertex_count = vertex_count;
     record->primitive = primitive == 0x80 ? 0 :
@@ -844,6 +849,11 @@ static gx_fifo_result gx_fifo_process_internal(
                 gx_efb_copy_snapshot *snap = &state->efb_last_copy;
                 memset(snap, 0, sizeof *snap);
                 snap->sequence = state->efb_copy_count;
+                snap->draws_before =
+                    state->stat_draws_by_primitive[0] +
+                    state->stat_draws_by_primitive[1] +
+                    state->stat_draws_by_primitive[2] +
+                    state->stat_draws_by_primitive[3];
                 snap->control = bp_value;
                 snap->src_x = state->bp[0x49] & 0x3ffu;
                 snap->src_y = (state->bp[0x49] >> 10) & 0x3ffu;

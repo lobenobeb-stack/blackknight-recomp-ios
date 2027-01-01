@@ -28,6 +28,7 @@ struct GxVertex {
 static_assert(sizeof(GxVertex) == 120, "pos16+color16+uv8+uvs64+normal16");
 struct DrawCmd {
   Primitive prim = Primitive::kTriangles;
+  uint64_t fifo_draw_index = 0;  // m63 stream order vs EFB copies
   uint32_t vertex_count = 0;
   VSKey vs;
   PSKey ps;
@@ -70,6 +71,14 @@ class DrawQueue {
     return n;
   }
   const std::vector<DrawCmd>& cmds() const { return cmds_; }
+  // m63 ordered segment [begin,end) for EFB-copy interleaving.
+  DrawQueue Subrange(size_t begin, size_t end) const {
+    DrawQueue q;
+    if (begin > cmds_.size()) begin = cmds_.size();
+    if (end > cmds_.size()) end = cmds_.size();
+    for (size_t i = begin; i < end; i++) q.cmds_.push_back(cmds_[i]);
+    return q;
+  }
   // Distinct pipeline keys this frame -> Metal pipeline-state cache size.
   // Full VS/PS key equality (milestone 4 fix: previously only 3 fields,
   // which undercounted distinct pipelines).

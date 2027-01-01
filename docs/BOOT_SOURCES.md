@@ -123,3 +123,21 @@ m62 warm-up/counting. Camelot 60/120 FPS is GPU frame
 interpolation (logic stays 30): rejected, no fake FPS.
 Verdict: keep BlackKnightRecomp GPL-2.0 route; aurora/
 Camelot patterns only.
+
+## Milestone 63 ordered FIFO / XFB writeback / AX mailbox
+
+WiiBrew Hardware/DSP (mailbox set-bit, IN_H/IN_L, OUT_H/OUT_L)
+and Dolphin DSPHLE AX mail patterns (task mails CDD10001/02/03/04,
+BABE cmdlist, replies DCD10000 init / DCD10003 yield / DCD10004
+resume + DSPINT; GPL, patterns only, no code copied) informed the
+AX mailbox queue/handshake. GX FIFO draws and BP 0x52 EFB copies
+now interleave in stream order (snapshot draws_before + record
+stream_index); backend XFB readback is encoded YUV422 into guest
+RAM at the BP 0x4b destination. Audio ring producer no longer
+writes the consumer index (SPSC), input rising edges latch across
+guest polls, and Metal upload buffers are triple-sliced per
+in-flight command buffer. Remaining: AX cmdlist voice/PB
+processing (captured+counted, voices silent), VI origin
+double-buffer selection, MTLBinaryArchive persistence, Swift/
+Metal Codemagic compile + iPhone title/menu proof. Standalone
+native port; no emulator, no ISO importer, no fake FPS.

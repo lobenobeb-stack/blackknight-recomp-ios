@@ -18,6 +18,7 @@
 #include "../platform/performance_preset.h"
 #include "../gx/vertex_loader.h"
 #include "../gx/efb_xfb_metal.h"
+#include "../wiinative/gx_softfb.h"
 #include "../ios/save_container.h"
 #include "boot_hle.h"
 #include "dol_loader.h"
@@ -60,6 +61,7 @@ struct SessionStats {
   double present_fps_ema = 0;  // measured VI present interval rate
   // m35 real-present + texture diagnostics (counts only).
   uint64_t efb_copies = 0, efb_copy_rejected = 0;
+  uint64_t xfb_writebacks = 0, xfb_writeback_errors = 0;  // m63
   uint64_t texture_uploads = 0, texture_upload_errors = 0;
   uint32_t last_xfb_w = 0, last_xfb_h = 0;
   // m37 diagnostics (counts only).
@@ -240,40 +242,44 @@ class RuntimeSession {
     stats_.fifo_vertices += queue.total_vertices();
     stats_.fifo_dropped += vst.dropped_bad_range +
                             vst.dropped_nonfinite_triangles;
-    if (queue.size()) {
-      UploadQueueTextures(queue);
-      platform_.video->SubmitDrawQueue(queue);
-    } else platform_.video->SubmitFIFO(data, size);
-    // m35: BP 0x52 EFB->XFB copy trigger(s) in this chunk execute
-    // for real (encode queued draws to EFB, copy rect to XFB).
-    // Previously the snapshot was counted and ignored, so present
-    // had no XFB and the shell fell back to demo geometry.
-    // m37: execute EVERY EFB copy in the chunk in stream order
-    // (ring in Gabe gx_fifo); previously only efb_last_copy ran, so
-    // a multi-frame WGP flush lost intermediate copies/clears.
+    // m63 ordered FIFO events: draws and EFB copies interleave in
+    // stream order (draw A -> copy -> draw B -> copy). Before, all
+    // chunk draws encoded first, so the first copy captured B too
+    // and the second re-copied the cleared EFB (wrong title/level
+    // frames when a 32KiB WGP flush held >1 frame).
     uint64_t ring_total = fifo_state_.efb_copy_ring_total;
     uint64_t fresh = ring_total - efb_ring_seen_;
     if (fresh > GX_EFB_COPY_RING) {
       stats_.efb_copy_rejected += fresh - GX_EFB_COPY_RING;
       fresh = GX_EFB_COPY_RING;
     }
-    for (uint64_t i = ring_total - fresh; i < ring_total; i++) {
-      const gx_efb_copy_snapshot& snap =
-          fifo_state_.efb_copy_ring[i % GX_EFB_COPY_RING];
+    std::vector<gx_efb_copy_snapshot> snaps;
+    for (uint64_t i = ring_total - fresh; i < ring_total; i++)
+      snaps.push_back(fifo_state_.efb_copy_ring[i % GX_EFB_COPY_RING]);
+    size_t cursor = 0;
+    auto submit_segment = [&](size_t end_idx) {
+      if (end_idx <= cursor) return;
+      DrawQueue seg = queue.Subrange(cursor, end_idx);
+      UploadQueueTextures(seg);
+      platform_.video->SubmitDrawQueue(seg);
+      cursor = end_idx;
+    };
+    for (const auto& snap : snaps) {
+      size_t split = cursor;
+      while (split < queue.size() &&
+             queue.cmds()[split].fifo_draw_index < snap.draws_before)
+        split++;
+      submit_segment(split);
       EfbCopyRequest req = PlanEfbCopy(
           snap.sequence, snap.src_x, snap.src_y, snap.width,
           snap.height, snap.dest_address, snap.dest_stride_bytes,
           snap.clear_enable != 0, snap.clear_ar, snap.clear_gb);
-      if (req.valid && platform_.video->CopyEfbToXfb(req)) {
+      XfbPixels px;
+      if (req.valid && platform_.video->CopyEfbToXfb(req, &px)) {
         stats_.efb_copies++;
         stats_.last_xfb_w = req.width; stats_.last_xfb_h = req.height;
+        WriteXfbToGuest(req, px);
         gx_fifo_ack_xfb_presentation(&fifo_state_);
-        // m45: present the fresh XFB now. The recompiled entry
-        // call may not return to RunFrame for a long time (guest
-        // main loop / thread waits run inside generated code), so
-        // VI present only in RunFrame could leave a booted game
-        // on a blank screen. VI scans XFB continuously on
-        // hardware; presenting at copy time is the same picture.
         platform_.video->PresentXFB();
         stats_.presents++;
         presented_since_frame_ = true;
@@ -281,6 +287,9 @@ class RuntimeSession {
         stats_.efb_copy_rejected++;
       }
     }
+    if (cursor < queue.size()) submit_segment(queue.size());
+    else if (!queue.size() && snaps.empty())
+      platform_.video->SubmitFIFO(data, size);
     efb_ring_seen_ = ring_total;
     DrainPeEvents();
     return true;
@@ -502,6 +511,33 @@ class RuntimeSession {
         }
       }
     }
+  }
+  // m63: encode backend XFB readback as YUV422 into guest RAM at
+  // the BP 0x4b destination (stride BP 0x4d, packed if unset),
+  // like gx_softfb_efb_copy_to_guest. No readback / bad dest =
+  // counted error, guest RAM untouched (never fake pixels).
+  void WriteXfbToGuest(const EfbCopyRequest& req, const XfbPixels& px) {
+    if (!req.dest_address || !memory_) return;
+    std::vector<uint8_t> rgb; uint32_t even_w = 0;
+    if (!BgraToRgb(px, rgb, even_w)) {
+      stats_.xfb_writeback_errors++; return;
+    }
+    uint32_t stride = req.dest_stride_bytes ? req.dest_stride_bytes
+                                             : even_w * 2;
+    if (stride < even_w * 2) { stats_.xfb_writeback_errors++; return; }
+    std::vector<uint8_t> yuv(size_t(stride) * req.height, 0);
+    if (gx_yuv422_encode(rgb.data(), even_w, req.height, stride,
+                         yuv.data(), yuv.size()) != 0) {
+      stats_.xfb_writeback_errors++; return;
+    }
+    for (uint32_t y = 0; y < req.height; y++) {
+      uint32_t addr = req.dest_address + y * stride;
+      if (!memory_->write_bytes(addr, yuv.data() + size_t(y) * stride,
+                                even_w * 2)) {
+        stats_.xfb_writeback_errors++; return;
+      }
+    }
+    stats_.xfb_writebacks++;
   }
   // Drain Gabe gx_fifo PE token/finish events into Hollywood PI
   // lines in stream order (m37; ring was never drained, so

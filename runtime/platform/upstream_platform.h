@@ -50,6 +50,9 @@ class CountingVideoBackend : public IVideoBackend {
   }
   void SubmitDrawQueue(const DrawQueue& q) override {
     draw_queues++; queued_draws += q.size();
+    for (auto& c : q.cmds()) {
+      event_log += "D" + std::to_string(c.fifo_draw_index) + ";";
+    }
     queued_vertices += q.total_vertices();
     pending_draws += q.size();
   }
@@ -61,15 +64,27 @@ class CountingVideoBackend : public IVideoBackend {
     last_texture_id = plan.texture_id;
     return true;
   }
-  bool CopyEfbToXfb(const EfbCopyRequest& r) override {
+  bool CopyEfbToXfb(const EfbCopyRequest& r,
+                    XfbPixels* out = nullptr) override {
     if (!r.valid) { efb_copy_rejected++; return false; }
     efb_copies++; xfb_valid = true;
+    event_log += "C;";
+    if (out && emit_xfb_pixels) {
+      out->width = r.width; out->height = r.height;
+      out->stride_bytes = r.width * 4;
+      out->bgra.assign(size_t(out->stride_bytes) * r.height, 0);
+      for (size_t i = 0; i + 3 < out->bgra.size(); i += 4) {
+        out->bgra[i] = xfb_b; out->bgra[i+1] = xfb_g;
+        out->bgra[i+2] = xfb_r; out->bgra[i+3] = 255;
+      }
+      out->valid = true;
+    }
     last_xfb_w = r.width; last_xfb_h = r.height;
     pending_draws = 0;  // encoded into EFB by the copy
     return true;
   }
   void PresentXFB() override {
-    presents++;
+    presents++; event_log += "P;";
     switch (DecidePresent(xfb_valid, pending_draws)) {
       case PresentKind::kXfb: xfb_presents++; break;
       case PresentKind::kFifoFallback:
@@ -98,6 +113,9 @@ class CountingVideoBackend : public IVideoBackend {
   uint64_t pending_draws = 0;
   uint32_t last_xfb_w = 0, last_xfb_h = 0;
   bool xfb_valid = false;
+  std::string event_log;  // m63 ordering diagnostics (tests)
+  bool emit_xfb_pixels = false;  // test opt-in readback colour
+  uint8_t xfb_r = 0, xfb_g = 0, xfb_b = 0;
 };
 // Host/test input: scripted pad states, last one repeats.
 class ScriptedInput : public IInputSource {

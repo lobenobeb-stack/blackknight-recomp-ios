@@ -2,7 +2,9 @@
 // AX mixer pushes 48 kHz interleaved stereo; the AVAudioEngine source
 // node pulls. Single-producer/single-consumer with atomic indices so the
 // audio render thread never locks. Underrun yields silence, never stale
-// samples; overrun drops oldest frames and counts them.
+// samples; overrun drops incoming frames and counts them (m63:
+// producer must never write read_ -- that raced the consumer's
+// copy and could replay/tear samples; read_ is consumer-owned).
 #pragma once
 #include <atomic>
 #include <cstddef>
@@ -29,17 +31,14 @@ class AudioRing {
   // Producer (game/AX thread). Returns frames accepted.
   size_t Push(const int16_t* interleaved, size_t frames) {
     if (!interleaved || frames == 0 || cap_ == 0) return 0;
-    if (frames > cap_) {  // keep only the newest capacity worth
-      dropped_.fetch_add(frames - cap_);
-      interleaved += (frames - cap_) * 2;
-      frames = cap_;
-    }
     size_t w = write_.load(std::memory_order_relaxed);
     size_t r = read_.load(std::memory_order_acquire);
-    if (w - r + frames > cap_) {  // drop oldest to make room
-      size_t drop = (w - r + frames) - cap_;
-      read_.store(r + drop, std::memory_order_release);
-      dropped_.fetch_add(drop);
+    size_t used = w > r ? w - r : 0;
+    size_t room = used < cap_ ? cap_ - used : 0;
+    if (frames > room) {  // drop incoming tail, keep queued audio
+      dropped_.fetch_add(frames - room);
+      frames = room;
+      if (!frames) return 0;
     }
     for (size_t i = 0; i < frames; i++) {
       size_t idx = ((w + i) % cap_) * 2;

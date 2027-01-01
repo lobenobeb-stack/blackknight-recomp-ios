@@ -110,9 +110,12 @@ int main() {
     assert(ring.Pull(out, 4) == 0 && out[0] == 0 && out[7] == 0);
     assert(ring.underrun_frames() == 4);
     assert(ring.Push(in, 8) == 8);
-    assert(ring.Push(in, 8) == 8);  // overrun: oldest dropped
+    // m63 SPSC: producer never writes read_; overrun drops the
+    // incoming tail (queued oldest audio is preserved).
+    assert(ring.Push(in, 8) == 0);
     assert(ring.dropped_frames() == 8);
     assert(ring.available() == 8);
+    assert(ring.Pull(out, 8) == 8 && out[0] == 0 && out[14] == 7);
   }
   // Hardened validation + memory edges.
   {

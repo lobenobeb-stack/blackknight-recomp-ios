@@ -96,6 +96,7 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
     return false;
   }
   out = DrawCmd{};
+  out.fifo_draw_index = rec.stream_index;
   out.prim = Primitive::kTriangles;  // records are expanded triangles
   out.vertices.reserve(rec.vertex_count);
   for (size_t i = 0; i < rec.vertex_count; i += 3) {

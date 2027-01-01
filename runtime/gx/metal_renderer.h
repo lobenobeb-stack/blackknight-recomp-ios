@@ -66,7 +66,9 @@ class IVideoBackend {
   // BP 0x52 EFB->XFB copy (m35): encode queued FIFO draws into the
   // EFB, copy the rect to the XFB texture, apply clear-after-copy.
   // Default: unsupported (host stub counts via stats override).
-  virtual bool CopyEfbToXfb(const EfbCopyRequest&) { return false; }
+  virtual bool CopyEfbToXfb(const EfbCopyRequest&, XfbPixels* = nullptr) {
+    return false;
+  }
   virtual void PresentXFB() = 0;  // VI-paced present of XFB/blank
   // m62 shader warm-up: compile pipelines that are certain to be
   // needed (present/copy quad) during loading, return real count

@@ -107,6 +107,10 @@ typedef struct {
  * clear z 0x51. */
 typedef struct {
     uint64_t sequence;      /* 1-based copy trigger number */
+    uint64_t draws_before;  /* m63: primitive draws completed before
+                               this trigger in stream order; host
+                               must encode only those draws before
+                               the copy, later draws after it */
     uint32_t control;       /* raw BP 0x52 value */
     unsigned src_x, src_y;
     unsigned width, height;
@@ -384,6 +388,7 @@ typedef struct {
  * enabled (diagnostics); the transform only requires them when
  * texgen 0 actually generates texcoord 0. */
 typedef struct {
+    uint64_t stream_index; /* m63: cumulative primitive index */
     size_t vertex_start;
     size_t vertex_count; /* expanded triangle vertices */
     unsigned primitive;  /* 0 quad, 1 triangles, 2 strip, 3 fan */
