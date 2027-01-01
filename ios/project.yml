@@ -70,6 +70,8 @@ targets:
         OTHER_LDFLAGS:
           - "-Wl,-export_dynamic"
           - "-Wl,-exported_symbols_list,$(SRCROOT)/exported_symbols.txt"
+          - "-Wl,-u,_ZN3bkr13GuestBaseSlotEv"
+          - "-Wl,-u,_ZN3bkr15RegisterPpcFuncEjPFvR10PPCContextPhE"
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework

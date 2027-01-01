@@ -880,6 +880,12 @@ OVR(KPADReadCore, 0x80574558) {
 namespace bkr {
 __attribute__((visibility("default"), used)) uint8_t*& GuestBaseSlot() { static uint8_t* base = nullptr; return base; }
 }  // namespace bkr
+extern "C" __attribute__((visibility("default"), used))
+uint8_t** bkr_guest_base_slot() { return &bkr::GuestBaseSlot(); }
+extern "C" __attribute__((visibility("default"), used))
+bool bkr_register_ppc_func(uint32_t pc, void* fn) {
+  return bkr::RegisterPpcFunc(pc, (PPCFunc)fn);
+}
 extern "C" __attribute__((visibility("default"), used)) bool bkr_dispatch_register(void* table, uint32_t pc,
                                       void* fn) {
   if (!table || !fn) return false;
