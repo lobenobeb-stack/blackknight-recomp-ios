@@ -13,6 +13,13 @@ struct TouchControlsView: View {
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
 
+    // Premium medieval palette (m41): crimson glass, gold rims,
+    // pale-gold labels -- same language as the launcher panels.
+    private let gold = Color(red: 0.85, green: 0.65, blue: 0.15)
+    private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
+    private let crimsonGlass = Color(red: 0.35, green: 0.03,
+                                     blue: 0.07)
+
     private func buzz() {
         guard haptics else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -65,12 +72,30 @@ struct TouchControlsView: View {
     private var stick: some View {
         ZStack {
             Circle()
-                .fill(Color.black.opacity(0.35))
-                .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 2))
+                .fill(crimsonGlass.opacity(0.45))
+                .overlay(Circle().stroke(
+                    LinearGradient(colors: [paleGold, gold],
+                                   startPoint: .topLeading,
+                                   endPoint: .bottomTrailing),
+                    lineWidth: 2.5))
+                .overlay(Circle().stroke(gold.opacity(0.35),
+                                         lineWidth: 1)
+                    .padding(10))
                 .frame(width: 130, height: 130)
+                .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
             Circle()
-                .fill(Color.white.opacity(0.55))
+                .fill(LinearGradient(colors: [paleGold, gold],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+                .overlay(Circle().stroke(
+                    Color(red: 0.45, green: 0.32, blue: 0.05),
+                    lineWidth: 1.5))
                 .frame(width: 56, height: 56)
+                .shadow(color: .black.opacity(0.55), radius: 6, y: 3)
+                .offset(stickOffset)
+            Image(systemName: "shield.fill")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(crimsonGlass)
                 .offset(stickOffset)
         }
         .gesture(
@@ -113,12 +138,28 @@ struct TouchControlsView: View {
     private func faceButton(_ label: String, color: Color) -> some View {
         let isPressed = pressed.contains(label)
         return Text(["UP":"▲","DOWN":"▼","LEFT":"◀","RIGHT":"▶"][label] ?? label)
-            .font(.title3.bold())
-            .foregroundColor(color)
+            .font(MedievalFont.touchFace)
+            .foregroundColor(isPressed ? .black : color)
             .frame(width: 58, height: 58)
-            .background(Color.black.opacity(isPressed ? 0.75 : 0.4))
-            .clipShape(Circle())
-            .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 2))
+            .background(
+                Circle().fill(isPressed
+                    ? LinearGradient(colors: [paleGold, gold],
+                                     startPoint: .top,
+                                     endPoint: .bottom)
+                    : LinearGradient(
+                        colors: [crimsonGlass.opacity(0.72),
+                                 Color.black.opacity(0.55)],
+                        startPoint: .top, endPoint: .bottom)))
+            .overlay(Circle().stroke(
+                LinearGradient(colors: [paleGold, gold],
+                               startPoint: .topLeading,
+                               endPoint: .bottomTrailing),
+                lineWidth: 2))
+            .shadow(color: isPressed ? gold.opacity(0.8)
+                                     : .black.opacity(0.5),
+                    radius: isPressed ? 12 : 6, y: 3)
+            .scaleEffect(isPressed ? 0.92 : 1.0)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }
@@ -129,14 +170,30 @@ struct TouchControlsView: View {
     private func shoulder(_ label: String) -> some View {
         let isPressed = pressed.contains(label)
         return Text(label == "PLUS" ? "+ START" : label == "MINUS" ? "−" : label)
-            .font(.caption.bold())
-            .foregroundColor(.white)
+            .font(MedievalFont.touchShoulder)
+            .tracking(0.6)
+            .foregroundColor(isPressed ? .black : paleGold)
             .padding(.vertical, 10)
             .padding(.horizontal, 22)
-            .background(Color.black.opacity(isPressed ? 0.75 : 0.4))
-            .cornerRadius(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14).fill(isPressed
+                    ? LinearGradient(colors: [paleGold, gold],
+                                     startPoint: .top,
+                                     endPoint: .bottom)
+                    : LinearGradient(
+                        colors: [crimsonGlass.opacity(0.72),
+                                 Color.black.opacity(0.55)],
+                        startPoint: .top, endPoint: .bottom)))
             .overlay(RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.white.opacity(0.6), lineWidth: 2))
+                .stroke(LinearGradient(colors: [paleGold, gold],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing),
+                        lineWidth: 1.8))
+            .shadow(color: isPressed ? gold.opacity(0.8)
+                                     : .black.opacity(0.5),
+                    radius: isPressed ? 12 : 6, y: 3)
+            .scaleEffect(isPressed ? 0.94 : 1.0)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in if !pressed.contains(label) { buzz() }; pressed.insert(label); feed() }

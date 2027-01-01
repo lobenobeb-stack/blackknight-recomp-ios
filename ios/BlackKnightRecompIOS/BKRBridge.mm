@@ -6,6 +6,7 @@
 #include "gx/efb_xfb_metal.h"
 #include "platform/launcher_settings.h"
 #include "platform/ios_experience.h"
+#include "platform/performance_preset.h"
 #include "gx/vertex_loader.h"
 #include "kernel/boot_hle.h"
 #include "gx/texture_execution.h"
@@ -276,6 +277,7 @@ struct PlayState {
   BOOL native60 = NO;
   BOOL widescreen = YES;
   double volume = 1.0;
+  bkr::PerformanceSettings perf;
   BOOL running = NO;
   BOOL paused = NO;
   bkr::FramePacer pacer;
@@ -300,10 +302,28 @@ NSString* StageName(bkr::BootStage s) {
 }  // namespace
 
 + (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60
-                   widescreen:(BOOL)widescreen volume:(double)volume {
-  // Thermal cap (m36): serious heat / low power -> 1x + original
-  // 30 for this Play session, applied before EFB allocation.
-  auto policy = bkr::PolicyForThermal(Play().thermal, Play().lowPower);
+                   widescreen:(BOOL)widescreen volume:(double)volume
+                    anisotropy:(NSInteger)anisotropy
+                 textureFilter:(NSInteger)textureFilter
+                        mipCap:(NSInteger)mipCap
+                 presentFilter:(NSInteger)presentFilter
+                  thermalGuard:(NSInteger)thermalGuard
+                 audioBufferMs:(NSInteger)audioBufferMs {
+  // m40 preset levers, sanitized once here so session/renderer/
+  // audio all consume the same contract.
+  bkr::PerformanceSettings perf;
+  perf.internal_scale = (uint32_t)(scale < 1 ? 1 : scale);
+  perf.native60 = native60;
+  perf.anisotropy = (uint32_t)(anisotropy < 0 ? 0 : anisotropy);
+  perf.texture_filter = (uint32_t)(textureFilter < 0 ? 0 : textureFilter);
+  perf.mip_cap = (uint32_t)(mipCap < 0 ? 0 : mipCap);
+  perf.present_filter = (uint32_t)(presentFilter < 0 ? 0 : presentFilter);
+  perf.thermal_guard = (uint32_t)(thermalGuard < 0 ? 1 : thermalGuard);
+  perf.audio_buffer_ms = (uint32_t)(audioBufferMs < 5 ? 50 : audioBufferMs);
+  Play().perf = bkr::SanitizePerformance(perf);
+  // Thermal cap (m36, guard modes m40): applied before EFB alloc.
+  auto policy = bkr::PolicyForThermalGuard(
+      Play().thermal, Play().lowPower, Play().perf.thermal_guard);
   Play().scale = (NSInteger)bkr::CappedScale((uint32_t)(scale < 1 ? 1 : (scale > 3 ? 3 : scale)), policy);
   Play().native60 = native60 && policy.allow_native60;
   Play().widescreen = widescreen;
@@ -312,6 +332,14 @@ NSString* StageName(bkr::BootStage s) {
 + (NSString *)attachLayer:(id)layer {
   PlayState& p = Play();
   if (p.running) return p.stage;
+  // m41 boot audit: a previous blocked/stopped attempt left its
+  // session/video/audio alive; rebuilding over it leaked guest
+  // fibers/hook state into the next Play. Tear down first so
+  // every Play is a clean boot attempt (DolphiniOS-style session
+  // lifecycle: one emulation session, fully stopped before next).
+  if (p.session) p.session->Shutdown();
+  p.session.reset(); p.video.reset(); p.audio.reset();
+  p.paused = NO; p.pacer = bkr::FramePacer{};
   // Private manifest + GameData scan (injected locally, never imported).
   NSString* bundle = NSBundle.mainBundle.bundlePath;
   bkr::InjectionManifest data;
@@ -346,7 +374,8 @@ NSString* StageName(bkr::BootStage s) {
   bkr::BuildDispatch(mod, p.table);
   p.video.reset(bkr::CreateMetalRenderer());
   p.audio.reset(bkr::CreateIosAudioOut());
-  if (p.audio) p.audio->SetVolume(p.volume);
+  if (p.audio) { p.audio->SetVolume(p.volume);
+                 p.audio->SetBufferMs(p.perf.audio_buffer_ms); }
   if (!p.video || !p.audio) { p.stage = @"platform backend unavailable"; return p.stage; }
   bkr::PlatformServices plat;
   plat.video = p.video.get(); plat.audio = p.audio.get();
@@ -358,6 +387,7 @@ NSString* StageName(bkr::BootStage s) {
   cfg.internal_scale = (uint32_t)p.scale;
   cfg.native60 = p.native60;
   cfg.widescreen = p.widescreen;
+  cfg.perf = p.perf;
   p.session.reset(new bkr::RuntimeSession(plat, cfg));
   // m33: real DOL bytes from injected GameData (never imported).
   NSData* dol = [NSData dataWithContentsOfFile:

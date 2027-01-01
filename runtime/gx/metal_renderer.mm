@@ -64,8 +64,10 @@ class MetalRenderer final : public IVideoBackend {
                       bytesPerRow:4];
     }
     MTLSamplerDescriptor* sd = [[MTLSamplerDescriptor alloc] init];
-    sd.minFilter = MTLSamplerMinMagFilterLinear;
-    sd.magFilter = MTLSamplerMinMagFilterLinear;
+    // Present sampler (m40): smooth linear or sharp nearest XFB scanout.
+    sd.minFilter = cfg_.present_filter == 1
+        ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
+    sd.magFilter = sd.minFilter;
     sampler_ = [device_ newSamplerStateWithDescriptor:sd];
     // m35 EFB (scaled guest frame) + XFB (guest-size copy target).
     EfbXfbPlan plan = PlanEfbXfb(640, 480, cfg_.internal_scale);

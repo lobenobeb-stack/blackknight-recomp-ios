@@ -14,6 +14,12 @@ is required; generated code and game data derived from it stay private and
 are never committed or distributed. Any distributed build containing adapted
 GPL code must ship corresponding source with license and credits intact.
 
+Dolphin/DolphiniOS enhancement-setting patterns (internal
+resolution, anisotropic/texture filtering, EFB/XFB present, audio
+latency) and WiiBrew GX/AX hardware documentation informed the
+milestone 40 performance presets; patterns/docs only, no code
+copied. Dolphin/DolphiniOS are GPL-2.0-or-later.
+
 DolphiniOS (OatmealDome/dolphin-ios) iOS shell patterns were
 studied for milestone 36 (Game Mode, pacing, pause, thermal,
 audio interruption, diagnostics overlay). Patterns only; no

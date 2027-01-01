@@ -73,6 +73,23 @@ inline QualityPolicy PolicyForThermal(ThermalState t, bool low_power) {
   }
   return q;
 }
+// Thermal guard modes (m40 presets): 0 strict (warm already caps
+// to 1x/original-30, low-end stability), 1 balanced (above),
+// 2 performance (only critical heat caps; user accepts warmth).
+inline QualityPolicy PolicyForThermalGuard(ThermalState t,
+                                           bool low_power,
+                                           uint32_t guard) {
+  if (guard == 0) {
+    if (t != ThermalState::kNominal || low_power) {
+      QualityPolicy q; q.internal_scale_cap = 1;
+      q.allow_native60 = false; q.warn_user = true; return q;
+    }
+    return QualityPolicy{};
+  }
+  if (guard == 2 && !low_power && t != ThermalState::kCritical)
+    return QualityPolicy{};
+  return PolicyForThermal(t, low_power);
+}
 inline uint32_t CappedScale(uint32_t requested, const QualityPolicy& q) {
   if (requested < 1) requested = 1;
   return requested > q.internal_scale_cap ? q.internal_scale_cap

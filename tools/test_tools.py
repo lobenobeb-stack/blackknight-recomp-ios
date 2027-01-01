@@ -67,7 +67,11 @@ with tempfile.TemporaryDirectory() as td:
     (gen / "gen_000.cpp").write_text("// synthetic\n")
     (gen / "ppc_recomp.h").write_text("#pragma once\n")
     (gen / "ppc_regions.cpp").write_text("// synthetic\n")
-    (gen / "generated_adapter.cpp").write_text("// synthetic adapter\n")
+    (gen / "generated_adapter.cpp").write_text(
+        'static const GeneratedModule mod{"RENE8P", 0x80003000u, '
+        '2, false, &RegisterAll};\n')
+    (gen / "ppc_recomp.0.cpp").write_text("// synthetic\n")
+    (gen / "functions.json").write_text("[]")  # must not enter spec
     (td / "functions.json").write_text(json.dumps([{"pc": 1}, {"pc": 2}]))
     man_out = td / "priv/manifest.json"
     cmd = [sys.executable, str(root / "make_manifest.py"),
@@ -103,6 +107,11 @@ with tempfile.TemporaryDirectory() as td:
     assert r.returncode == 0, r.stderr
     spec = spec_out.read_text()
     assert "generated_placeholder" not in spec and "generated" in spec
+    # m41: explicit .cpp sources only + generated header path;
+    # functions.json/headers never become app resources.
+    assert "generated_adapter.cpp" in spec
+    assert "ppc_recomp.0.cpp" in spec and "functions.json" not in spec
+    assert "HEADER_SEARCH_PATHS" in spec
     # Missing adapter + placeholder manifest refuse.
     (gen / "generated_adapter.cpp").unlink()
     r = subprocess.run([sys.executable,
@@ -335,7 +344,10 @@ with tempfile.TemporaryDirectory() as td:
     assert r.returncode != 0 and json.loads(r.stdout)["errors"]
     # prepare_private_build: missing ppc_regions / stray shim shadow.
     gen = td / "generated"; gen.mkdir()
-    (gen / "generated_adapter.cpp").write_text("// synthetic\n")
+    (gen / "generated_adapter.cpp").write_text(
+        'static const GeneratedModule mod{"RENE8P", 0x80006124u, '
+        '28819, false, &RegisterAll};\n')
+    (gen / "ppc_recomp.0.cpp").write_text("// synthetic\n")
     (gen / "ppc_recomp.h").write_text("#pragma once\n")
     spec = [sys.executable, str(root / "prepare_private_build.py"),
             "--generated-dir", str(gen),

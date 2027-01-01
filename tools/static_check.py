@@ -354,6 +354,70 @@ for needle in ("CFBundleShortVersionString", "yunophilia",
     chk(needle in launcher, f"public About missing {needle}")
 chk('Section("Status")' not in launcher,
     "Settings must not show status/diagnostics")
+# m40 performance presets: wired levers, no frame/border clutter,
+# no "real frame" wording, shadow honesty.
+for needle in ('"Low"', '"Balanced"', '"High"', '"Ultra"',
+               "applyPreset", '@AppStorage("perfPreset")',
+               '@AppStorage("anisotropy")',
+               '@AppStorage("textureFilter")',
+               '@AppStorage("thermalGuard")',
+               '@AppStorage("audioBufferMs")',
+               "anisotropy: anisotropy", "thermalGuard: thermalGuard",
+               "audioBufferMs: audioBufferMs",
+               "Shadows are drawn by the game itself"):
+    chk(needle in launcher, f"m40 preset wiring missing {needle}")
+chk("Real frames only" not in launcher,
+    "removed wording back in launcher")
+chk("stroke(gold.opacity(0.55)" not in launcher,
+    "whole-launcher frame/border clutter back")
+perf = (root / "runtime/platform/performance_preset.h").read_text()
+for needle in ("kLow", "kUltra", "ApplyTextureQuality",
+               "SanitizePerformance"):
+    chk(needle in perf, f"performance_preset.h missing {needle}")
+chk("ApplyTextureQuality" in sess and "cfg.perf" in bridge_mm
+    and "PolicyForThermalGuard" in bridge_mm
+    and "SetBufferMs" in bridge_mm,
+    "preset levers must reach session/thermal/audio")
+chk("present_filter" in renderer,
+    "present filter must reach Metal sampler")
+chk((root / "docs/PERFORMANCE.md").exists(),
+    "docs/PERFORMANCE.md missing")
+# m41: medieval typography + premium controls + boot audit.
+# One type scale (serif display/headings, clean body, footnote
+# floor), segmented-picker styling, no ad-hoc tiny fonts back.
+typo = (root / "ios/BlackKnightRecompIOS/MedievalTypography.swift").read_text()
+for needle in ("enum MedievalFont", "design: .serif",
+               "design: .rounded", "applyMedievalSegmentedStyle",
+               "UISegmentedControl.appearance",
+               "selectedSegmentTintColor"):
+    chk(needle in typo, f"MedievalTypography missing {needle}")
+chk("applyMedievalSegmentedStyle()" in
+    (root / "ios/BlackKnightRecompIOS/App.swift").read_text(),
+    "App must apply medieval segmented style at launch")
+for banned in (".caption2", ".font(.headline", ".font(.footnote",
+               ".font(.caption"):
+    chk(banned not in launcher,
+        f"ad-hoc tiny font back in launcher: {banned}")
+for needle in ("MedievalFont.display", "MedievalFont.title",
+               "MedievalFont.heading", "MedievalFont.button",
+               "MedievalFont.body", "MedievalFont.caption",
+               "MedievalFont.counter", "titleTracking"):
+    chk(needle in launcher, f"launcher typography missing {needle}")
+for needle in ("MedievalFont.touchFace", "MedievalFont.touchShoulder",
+               "crimsonGlass", "shield.fill", "scaleEffect(isPressed"):
+    chk(needle in touch, f"premium medieval controls missing {needle}")
+# Boot audit: private spec lists generated .cpp explicitly (no
+# functions.json resources), generated header path after shim,
+# adapter/manifest agreement checked before the Mac compile, and
+# attachLayer tears down a blocked session before rebuilding.
+prep = (root / "tools/prepare_private_build.py").read_text()
+for needle in ("adapter entry PC does not match",
+               "adapter function_count does not match",
+               "ppc_recomp*.cpp", "HEADER_SEARCH_PATHS"):
+    chk(needle in prep, f"prepare_private_build boot audit missing {needle}")
+chk("p.session->Shutdown()" in bridge_mm.split("attachLayer")[1]
+    .split("Private manifest")[0],
+    "attachLayer must tear down blocked session before rebuild")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
-print("static_check ok (m36+final)")
+print("static_check ok (m41)")

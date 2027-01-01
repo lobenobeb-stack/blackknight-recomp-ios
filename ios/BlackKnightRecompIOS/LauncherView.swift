@@ -33,6 +33,14 @@ struct LauncherView: View {
     @AppStorage("haptics") private var haptics = true
     @AppStorage("volume") private var volume = 1.0
     @AppStorage("touchSize") private var touchSize = 1.0
+    // m40 performance presets + quality levers (all wired to Play).
+    @AppStorage("perfPreset") private var perfPreset = "balanced"
+    @AppStorage("anisotropy") private var anisotropy = 4
+    @AppStorage("textureFilter") private var textureFilter = 0
+    @AppStorage("mipCap") private var mipCap = 0
+    @AppStorage("presentFilter") private var presentFilter = 0
+    @AppStorage("thermalGuard") private var thermalGuard = 1
+    @AppStorage("audioBufferMs") private var audioBufferMs = 50
 
     private let crimson = Color(red: 0.45, green: 0.03, blue: 0.08)
     private let deepCrimson = Color(red: 0.23, green: 0.02, blue: 0.05)
@@ -96,11 +104,6 @@ struct LauncherView: View {
                             .frame(maxWidth: .infinity,
                                    maxHeight: .infinity)
                     }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18)
-                            .stroke(gold.opacity(0.55), lineWidth: 2)
-                            .padding(6)
-                            .allowsHitTesting(false))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -121,24 +124,24 @@ struct LauncherView: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text("BLACK KNIGHT")
-                    .font(.system(.title3, design: .serif).bold())
+                    .font(MedievalFont.title)
+                    .tracking(MedievalFont.titleTracking)
                     .foregroundColor(gold)
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 Text("Standalone native port")
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.65))
+                    .font(MedievalFont.captionStrong)
+                    .foregroundColor(paleGold.opacity(0.9))
             }
             ForEach(Tab.allCases, id: \.self) { t in
                 Button(t.rawValue) { tab = t }
-                    .font(.headline)
+                    .font(MedievalFont.tab)
+                    .tracking(MedievalFont.tabTracking)
                     .foregroundColor(tab == t ? paleGold
                                      : .white.opacity(0.75))
                     .padding(.vertical, 6)
                     .padding(.horizontal, 10)
                     .background(tab == t ? crimson.opacity(0.95)
                                 : Color.black.opacity(0.25))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .stroke(tab == t ? gold : gold.opacity(0.25),
-                                lineWidth: 1))
                     .cornerRadius(8)
             }
             Spacer()
@@ -170,7 +173,13 @@ struct LauncherView: View {
             BKRBridge.configurePlay(withScale: internalScale,
                                     native60: fpsMode == "native60",
                                     widescreen: widescreen,
-                                    volume: volume)
+                                    volume: volume,
+                                    anisotropy: anisotropy,
+                                    textureFilter: textureFilter,
+                                    mipCap: mipCap,
+                                    presentFilter: presentFilter,
+                                    thermalGuard: thermalGuard,
+                                    audioBufferMs: audioBufferMs)
             playing = true
         } label: {
             VStack(spacing: 10) {
@@ -209,7 +218,8 @@ struct LauncherView: View {
                         .foregroundColor(paleGold)
                 }
                 Text("▶  PLAY")
-                    .font(.system(.title, design: .serif).bold())
+                    .font(MedievalFont.button)
+                    .tracking(MedievalFont.buttonTracking)
                     .foregroundColor(.black)
                     .padding(.vertical, 10)
                     .padding(.horizontal, 64)
@@ -233,12 +243,14 @@ struct LauncherView: View {
         HStack(spacing: 36) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Sonic and the\nBlack Knight")
-                    .font(.system(.largeTitle, design: .serif).bold())
+                    .font(MedievalFont.display)
+                    .tracking(MedievalFont.displayTracking)
+                    .lineSpacing(2)
                     .foregroundColor(.white)
                     .shadow(color: .black.opacity(0.7),
                             radius: 4, y: 2)
                 Text("Standalone native port")
-                    .font(.headline)
+                    .font(MedievalFont.bodyStrong)
                     .foregroundColor(paleGold)
             }
             Spacer()
@@ -254,20 +266,21 @@ struct LauncherView: View {
     private func panel<Content: View>(_ title: String,
             @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.system(.title3, design: .serif).bold())
+            Text(title).font(MedievalFont.heading)
+                .tracking(MedievalFont.tabTracking)
                 .foregroundColor(gold)
             content()
         }
         .padding(22).frame(maxWidth: 620, alignment: .leading)
         .background(deepCrimson.opacity(0.88))
-        .overlay(RoundedRectangle(cornerRadius: 16)
-            .stroke(gold.opacity(0.6), lineWidth: 1.5))
         .cornerRadius(16)
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
     }
     private func seg<T: Hashable>(_ label: String, _ sel: Binding<T>,
             _ opts: [(String, T)]) -> some View {
         HStack {
-            Text(label).foregroundColor(.white)
+            Text(label).font(MedievalFont.label)
+                .foregroundColor(.white)
             Spacer()
             Picker(label, selection: sel) {
                 ForEach(opts, id: \.1) { Text($0.0).tag($0.1) }
@@ -275,34 +288,116 @@ struct LauncherView: View {
         }
     }
     private func tog(_ label: String, _ v: Binding<Bool>) -> some View {
-        Toggle(label, isOn: v).foregroundColor(.white)
+        Toggle(label, isOn: v).font(MedievalFont.label)
+            .foregroundColor(.white)
             .tint(crimson)
     }
     private func sliderRow(_ label: String, _ v: Binding<Double>,
             _ range: ClosedRange<Double>) -> some View {
         HStack {
-            Text(label).foregroundColor(.white)
+            Text(label).font(MedievalFont.label)
+                .foregroundColor(.white)
             Slider(value: v, in: range).tint(gold)
             Text("\(Int(v.wrappedValue * 100))%")
-                .foregroundColor(paleGold).monospacedDigit()
+                .font(MedievalFont.counter)
+                .foregroundColor(paleGold)
                 .frame(width: 52, alignment: .trailing)
         }
     }
-    private var displayTab: some View {
-        ScrollView { panel("Display") {
-            seg("Resolution", $internalScale,
-                [("1x · 640p", 1), ("2x · 1280p", 2),
-                 ("3x · 1920p", 3)])
-            seg("Aspect", $widescreen,
-                [("16:9", true), ("4:3", false)])
-            seg("Frame rate", $fpsMode,
-                [("Original 30", "original30"),
-                 ("Native 60", "native60")])
-            tog("FPS counter", $showFps)
-            Text("Resolution, aspect and frame rate apply when you tap Play. Real frames only — no frame generation.")
-                .font(.footnote).foregroundColor(.white.opacity(0.65))
-        }.padding(20) }
+    // m40: one tap sets every lever for the device class; touching
+    // any lever afterwards switches the preset label to Custom.
+    private func applyPreset(_ name: String) {
+        applyingPreset = true
+        perfPreset = name
+        switch name {
+        case "low":
+            internalScale = 1; fpsMode = "original30"
+            anisotropy = 1; textureFilter = 0; mipCap = 4
+            presentFilter = 0; thermalGuard = 0; audioBufferMs = 100
+            touchOpacity = 0.9; touchSize = 1.1; haptics = false
+        case "high":
+            internalScale = 2; fpsMode = "native60"
+            anisotropy = 8; textureFilter = 1; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 25
+            touchOpacity = 0.8; touchSize = 1.0; haptics = true
+        case "ultra":
+            internalScale = 3; fpsMode = "native60"
+            anisotropy = 16; textureFilter = 1; mipCap = 0
+            presentFilter = 1; thermalGuard = 2; audioBufferMs = 10
+            touchOpacity = 0.75; touchSize = 0.95; haptics = true
+        default:  // balanced
+            internalScale = 2; fpsMode = "original30"
+            anisotropy = 4; textureFilter = 0; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 50
+            touchOpacity = 0.85; touchSize = 1.0; haptics = true
+        }
+        DispatchQueue.main.async {
+            applyingPreset = false; perfPreset = name
+        }
     }
+    private var displayTab: some View {
+        ScrollView { VStack(spacing: 16) {
+            panel("Performance") {
+                HStack(spacing: 10) {
+                    ForEach([("Low", "low"), ("Balanced", "balanced"),
+                             ("High", "high"), ("Ultra", "ultra")],
+                            id: \.1) { label, name in
+                        Button(label) { applyPreset(name) }
+                            .font(MedievalFont.tab)
+                            .tracking(MedievalFont.tabTracking)
+                            .foregroundColor(perfPreset == name
+                                             ? .black : paleGold)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .background(perfPreset == name ? gold
+                                        : Color.black.opacity(0.35))
+                            .cornerRadius(12)
+                    }
+                }
+                Text(perfPreset == "custom"
+                     ? "Custom — your own mix below."
+                     : "Low keeps older iPhones cool and stable. Ultra is for the newest iPhones. Every option below really applies in game.")
+                    .font(MedievalFont.caption).lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.82))
+            }
+            panel("Display") {
+                seg("Resolution", $internalScale,
+                    [("1x · 640p", 1), ("2x · 1280p", 2),
+                     ("3x · 1920p", 3)])
+                seg("Aspect", $widescreen,
+                    [("16:9", true), ("4:3", false)])
+                seg("Frame rate", $fpsMode,
+                    [("Original 30", "original30"),
+                     ("Native 60", "native60")])
+                seg("Texture filter", $textureFilter,
+                    [("Game", 0), ("Smooth", 1), ("Sharp", 2)])
+                seg("Anisotropy", $anisotropy,
+                    [("Game", 0), ("1x", 1), ("4x", 4),
+                     ("8x", 8), ("16x", 16)])
+                seg("Mipmaps", $mipCap,
+                    [("Full", 0), ("Half", 4), ("Low", 2)])
+                seg("Screen filter", $presentFilter,
+                    [("Smooth", 0), ("Sharp", 1)])
+                seg("Heat guard", $thermalGuard,
+                    [("Strict", 0), ("Balanced", 1), ("Performance", 2)])
+                seg("Audio latency", $audioBufferMs,
+                    [("Stable", 100), ("Normal", 50),
+                     ("Low", 25), ("Ultra low", 10)])
+                tog("FPS counter", $showFps)
+                Text("Shadows are drawn by the game itself, so their detail follows Resolution. Options apply when you tap Play.")
+                    .font(MedievalFont.caption).lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.82))
+            }
+        }.padding(20) }
+        .onChange(of: internalScale) { _ in markCustom() }
+        .onChange(of: fpsMode) { _ in markCustom() }
+        .onChange(of: anisotropy) { _ in markCustom() }
+        .onChange(of: textureFilter) { _ in markCustom() }
+    }
+    private func markCustom() {
+        if !applyingPreset { perfPreset = "custom" }
+    }
+    @State private var applyingPreset = false
     private var controlsTab: some View {
         ScrollView { panel("Controls") {
             sliderRow("Touch opacity", $touchOpacity, 0.2...1.0)
@@ -312,7 +407,8 @@ struct LauncherView: View {
             Text(GCController.current != nil
                  ? "Controller connected — it works in game."
                  : "No controller connected. Touch controls work in game.")
-                .font(.footnote).foregroundColor(.white.opacity(0.65))
+                .font(MedievalFont.caption).lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.82))
         }.padding(20) }
     }
     private var settingsTab: some View {
@@ -324,20 +420,27 @@ struct LauncherView: View {
                     fpsMode = "original30"; touchOpacity = 0.85
                     touchSize = 1.0; volume = 1.0
                     leftHanded = false; showFps = false; haptics = true
-                }.foregroundColor(paleGold)
+                    applyPreset("balanced"); internalScale = 1
+                    perfPreset = "custom"
+                }.font(MedievalFont.bodyStrong)
+                    .foregroundColor(paleGold)
             }
             panel("About") {
                 HStack {
                     Text("Sonic and the Black Knight")
+                        .font(MedievalFont.bodyStrong)
                         .foregroundColor(.white)
                     Spacer()
                     Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")")
-                        .foregroundColor(.white.opacity(0.65))
+                        .font(MedievalFont.caption)
+                        .foregroundColor(.white.opacity(0.8))
                 }
                 Text("A standalone native iOS port. The original game code is recompiled to run directly on your iPhone with Metal graphics, touchscreen and controller support — not an emulator, and no game files to import.")
-                    .font(.footnote).foregroundColor(.white.opacity(0.85))
+                    .font(MedievalFont.body).lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.92))
                 Text("Built with the BlackKnightRecomp recompilation project by yunophilia (GPL-2.0). Sonic and the Black Knight is a trademark of SEGA. This is an unofficial fan project; bring your own copy of the game.")
-                    .font(.footnote).foregroundColor(.white.opacity(0.6))
+                    .font(MedievalFont.caption).lineSpacing(3)
+                    .foregroundColor(.white.opacity(0.78))
             }
         }.padding(20) }
     }
@@ -432,14 +535,15 @@ struct GameView: View {
                         .font(.system(size: 44))
                         .foregroundColor(gold)
                     Text("Can't boot yet")
-                        .font(.system(.title, design: .serif).bold())
+                        .font(MedievalFont.title)
+                        .tracking(MedievalFont.titleTracking)
                         .foregroundColor(.white)
                     Text(blockedMessage)
-                        .font(.headline)
+                        .font(MedievalFont.bodyStrong)
                         .foregroundColor(paleGold)
                         .multilineTextAlignment(.center)
                     Button("Back to launcher") { onExit() }
-                        .font(.headline.bold())
+                        .font(MedievalFont.button)
                         .foregroundColor(.black)
                         .padding(.vertical, 10)
                         .padding(.horizontal, 36)
@@ -449,9 +553,8 @@ struct GameView: View {
                 .padding(28)
                 .frame(maxWidth: 440)
                 .background(deepCrimson.opacity(0.94))
-                .overlay(RoundedRectangle(cornerRadius: 18)
-                    .stroke(gold, lineWidth: 2))
                 .cornerRadius(18)
+                .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
                 .padding(24)
             }
             if !bootBlocked {
@@ -459,7 +562,7 @@ struct GameView: View {
                     HStack {
                         Button { onExit() } label: {
                             Image(systemName: "pause.fill")
-                                .font(.headline)
+                                .font(MedievalFont.bodyStrong)
                                 .foregroundColor(.white)
                                 .padding(10)
                                 .background(Color.black.opacity(0.4))
@@ -469,7 +572,7 @@ struct GameView: View {
                         Spacer()
                         if showFps, let fpsText {
                             Text(fpsText)
-                                .font(.caption.bold().monospacedDigit())
+                                .font(MedievalFont.counter)
                                 .foregroundColor(.white.opacity(0.9))
                                 .padding(8)
                                 .background(Color.black.opacity(0.4))

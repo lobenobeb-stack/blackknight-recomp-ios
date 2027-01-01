@@ -1,12 +1,46 @@
-# Status — 2027-01-01 (milestone 37: boot->first-level audit; Gabe reports launcher + title/menu booting, first level no)
+# Status — 2027-01-01 (milestone 41: medieval typography, premium controls, boot audit)
 
 Honest status: **NOT playable yet, no first-level proof. Gabe
-reports launcher + title/menu booting on iPhone, first level does
-not load yet. m37 audits/fixes the boot->first-level gates below;
-device re-test pending. Medieval crimson/gold launcher + blank
-present preserved; no emulator/ISO importer/JIT/triangle.**
+reports launcher + title/menu booting, first level no; Codemagic
+IPA is placeholder (0 generated functions linked), injection alone
+cannot boot. Private Mac build linking his 28,819 generated
+functions + adapter, then inject + SideStore, remains the boot
+gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 
 ## Done
+- Milestone 41 (font fix + premium controls + boot audit):
+  MedievalTypography.swift one type scale -- system-serif
+  (New York) heavy display/headings with tracking, clean sans
+  body/labels, footnote floor (old caption2/0.6-opacity
+  footnotes gone), Dynamic Type styles, gold segmented-picker
+  styling at App launch. Premium medieval touch controls:
+  crimson-glass/gold-rim stick with shield knob, face/d-pad and
+  SWING/GUARD/+START/- pills, pressed gold glow + scale, same
+  functional WPAD feed. Boot audit vs DolphiniOS session
+  lifecycle: attachLayer tears down a blocked session before
+  rebuilding; prepare_private_build lists generated .cpp TUs
+  explicitly (folder source swept functions.json/headers into
+  the IPA as resources), adds generated header path after the
+  shim, and fails in seconds when adapter entry/function_count
+  disagree with the manifest (stale adapter = Play refusal).
+  Still placeholder in public CI; private Mac build linking
+  28,819 generated functions remains the boot gate.
+- Milestone 40 (performance presets + final launcher polish):
+  Low/Balanced/High/Ultra presets in Display, every lever wired to
+  a real path (EFB resolution 1x/2x/3x, Original30/Native60 VI
+  present, anisotropy 1-16x sampler override, texture filter
+  Game/Smooth/Sharp, mip cap, screen filter Smooth/Sharp present
+  sampler, heat guard Strict/Balanced/Performance thermal caps,
+  audio latency 10-100ms AVAudioSession buffer, touch size/
+  opacity/haptics). Manual edit relabels preset Custom. Shadow
+  detail follows resolution (GX draws shadows as geometry; no
+  fake shadow toggle). Whole-launcher gold frame/border clutter
+  and panel/tab strokes removed; supplied Sonic sword art stays
+  private icon/background injection only. Dolphin/DolphiniOS
+  enhancement + WiiBrew GX/AX patterns, GPL credit in NOTICE,
+  docs/PERFORMANCE.md. Video GX FIFO->EFB->XFB->Metal, audio
+  AX/AI DMA->SRC->AVAudioEngine unchanged. Tests ctest 39/39
+  (new test_milestone40).
 - Milestone 37 (final audit part B: runtime/**, BKRBridge,
   CMakeLists, test_milestone37; root causes found in code):
   - **WGP width corruption**: MMIO was 32-bit RMW, so every guest

@@ -12,7 +12,7 @@ Usage:
     --generated-dir <upstream/generated> \
     --manifest <private-dir/manifest.json>
 Then: (cd ios && xcodegen generate --spec project.private.yml)"""
-import argparse, json, os, pathlib, sys
+import argparse, json, os, pathlib, re, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 
 def fail(msg): print(f"ERROR: {msg}", file=sys.stderr); return 1
@@ -59,12 +59,52 @@ def main():
         v = man.get(k, "")
         if len(v) != 64 or any(c not in "0123456789abcdef" for c in v):
             return fail(f"{k} must be 64 lowercase hex")
+    # m41 boot audit: adapter must agree with the manifest before a
+    # long Mac compile. A stale adapter (old entry/function count)
+    # links fine, then ValidateLinkedModule refuses at Play -- the
+    # exact "can't boot yet" Gabe saw. Fail here, in seconds.
+    adapter = (gen / "generated_adapter.cpp").read_text(
+        errors="replace")
+    m = re.search(r'GeneratedModule mod\{"RENE8P",\s*'
+                  r'(0x[0-9a-fA-F]+)u,\s*(\d+),\s*false', adapter)
+    if not m:
+        return fail("generated_adapter.cpp has no RENE8P "
+                    "GeneratedModuleInfo (regenerate with "
+                    "generate_adapter.py)")
+    if int(m.group(1), 16) != man.get("entry_pc"):
+        return fail("adapter entry PC does not match manifest "
+                    "entry_pc (regenerate adapter + manifest "
+                    "from the same main.dol)")
+    if int(m.group(2)) != man.get("function_count"):
+        return fail("adapter function_count does not match "
+                    "manifest function_count (regenerate adapter "
+                    "+ manifest from the same generated dir)")
+    if not list(gen.glob("ppc_recomp*.cpp")):
+        return fail("no ppc_recomp*.cpp generated TUs in "
+                    "generated dir (rerun build_generated.py)")
     spec = (root / "ios/project.yml").read_text()
     placeholder = "- path: ../generated_placeholder/generated_dispatch.cpp"
     if placeholder not in spec:
         return fail("placeholder line not found in ios/project.yml")
-    rel = os.path.relpath(gen.resolve(), (root / "ios").resolve())
-    spec = spec.replace(placeholder, f"- path: {rel}")
+    # m41: list generated .cpp TUs explicitly. A folder source made
+    # XcodeGen sweep functions.json/headers/text into the app as
+    # resources (private disc symbols in the IPA, bloat) and gave
+    # no header search path for ppc_recomp.h from subdir TUs.
+    ios_dir = (root / "ios").resolve()
+    rel = os.path.relpath(gen.resolve(), ios_dir)
+    lines = []
+    for cpp in sorted(cpps):
+        lines.append("      - path: " +
+                     os.path.relpath(cpp.resolve(), ios_dir))
+    spec = spec.replace(placeholder, "\n".join(lines))
+    runtime_hdr = '          - "$(SRCROOT)/../runtime"'
+    if runtime_hdr not in spec:
+        return fail("HEADER_SEARCH_PATHS runtime line not found")
+    # Generated dir AFTER shim+runtime so ppc_context.h still
+    # resolves to runtime/upstream_shim (masked arena), never a
+    # stray upstream copy.
+    spec = spec.replace(runtime_hdr,
+                        runtime_hdr + f'\n          - "{rel}"', 1)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(spec)
     print(f"OK private spec written: {out} generated_cpp={len(cpps)} "

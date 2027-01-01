@@ -31,6 +31,8 @@ class IosAudioOut final : public IAudioOut {
     [session setCategory:AVAudioSessionCategoryPlayback
                     mode:AVAudioSessionModeDefault
                  options:0 error:&session_err];
+    [session setPreferredIOBufferDuration:buffer_ms_ / 1000.0
+                                    error:&session_err];
     [session setActive:YES error:&session_err];
     engine_ = [[AVAudioEngine alloc] init];
     AVAudioFormat* fmt = [[AVAudioFormat alloc]

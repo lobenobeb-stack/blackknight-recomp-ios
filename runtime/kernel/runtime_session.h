@@ -15,6 +15,7 @@
 #include "../cpu/generated_link.h"
 #include "../input/wpad_hle.h"
 #include "../platform/upstream_platform.h"
+#include "../platform/performance_preset.h"
 #include "../gx/vertex_loader.h"
 #include "../gx/efb_xfb_metal.h"
 #include "../ios/save_container.h"
@@ -37,6 +38,7 @@ struct SessionConfig {
   bool widescreen = true;       // launcher 16:9 vs 4:3 letterbox (m35)
   uint32_t internal_scale = 1;  // 1x-2x iPhone start (upstream PC: 3x)
   size_t step_budget = 100000;  // guest steps per frame, hard bound
+  PerformanceSettings perf;     // m40 texture/present quality levers
 };
 struct SessionStats {
   uint64_t frames = 0, presents = 0, guest_steps = 0, uncovered_pcs = 0;
@@ -109,6 +111,7 @@ class RuntimeSession {
     saves_.CleanupOrphans();  // crashed-write .tmp, never real saves
     RendererConfig rc; rc.internal_scale = cfg_.internal_scale;
     rc.widescreen = cfg_.widescreen;
+    rc.present_filter = cfg_.perf.present_filter;
     if (!platform_.video->Init(metal_layer, rc)) return BootStage::kManifestInvalid;
     if (!platform_.audio->Init(48000)) return BootStage::kManifestInvalid;
     // m33 real boot: load main.dol into guest arena, verify entry,
@@ -494,8 +497,13 @@ class RuntimeSession {
                     plan.format == GX_C14X2;
     // Paletted mip chains need per-level TLUT decode (not in Gabe's
     // bound decoder); upload level 0 only rather than faking mips.
-    uint32_t levels = paletted ? 1 : plan.mip_levels;
-    TextureUploadPlan up = plan; up.mip_levels = levels;
+    TextureUploadPlan up = plan;
+    // m40 preset levers: anisotropy/texture-filter override + mip
+    // cap applied to the real sampler/upload plan (paletted stays
+    // level-0, see above).
+    uint32_t levels = ApplyTextureQuality(up, cfg_.perf);
+    if (paletted) levels = 1;
+    up.mip_levels = levels;
     std::vector<std::vector<uint8_t>> bufs(levels);
     std::vector<const uint8_t*> ptrs(levels);
     std::vector<size_t> lens(levels);

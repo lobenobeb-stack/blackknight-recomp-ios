@@ -15,7 +15,13 @@ NS_ASSUME_NONNULL_BEGIN
 // attachLayer hands the MTKView CAMetalLayer to the Metal renderer
 // and attempts session start; playStatusSummary is the honest stage.
 + (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60
-                   widescreen:(BOOL)widescreen volume:(double)volume;
+                   widescreen:(BOOL)widescreen volume:(double)volume
+                    anisotropy:(NSInteger)anisotropy
+                 textureFilter:(NSInteger)textureFilter
+                        mipCap:(NSInteger)mipCap
+                 presentFilter:(NSInteger)presentFilter
+                  thermalGuard:(NSInteger)thermalGuard
+                 audioBufferMs:(NSInteger)audioBufferMs;
 + (NSString *)attachLayer:(id)layer;
 + (NSString *)playStatusSummary;
 + (NSString *)playDetailSummary;

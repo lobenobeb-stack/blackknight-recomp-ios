@@ -20,6 +20,7 @@ struct RendererConfig {
   uint32_t internal_scale = 1;  // start 1x-2x on iPhone, upstream PC default 3x
   bool widescreen = true;
   bool vsync = true;
+  uint32_t present_filter = 0;  // 0 smooth linear, 1 sharp nearest (m40)
 };
 struct FrameStats {
   uint64_t frames_presented = 0;

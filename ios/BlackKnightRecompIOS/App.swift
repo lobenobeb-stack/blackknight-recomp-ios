@@ -9,6 +9,7 @@ import SwiftUI
 // launcher detects and reports that state, it never imports an ISO.
 @main
 struct BlackKnightRecompIOSApp: App {
+    init() { applyMedievalSegmentedStyle() }
     var body: some Scene {
         WindowGroup { LauncherView() }
     }

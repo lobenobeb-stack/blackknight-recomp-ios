@@ -13,8 +13,14 @@ class IAudioOut {
   virtual void Shutdown()=0;
   virtual void SetVolume(double v) { volume_ = v < 0 ? 0 : (v > 1 ? 1 : v); }
   double volume() const { return volume_; }
+  // Preferred IO buffer (m40): latency vs crackle headroom.
+  virtual void SetBufferMs(uint32_t ms) {
+    buffer_ms_ = ms < 5 ? 5 : (ms > 200 ? 200 : ms);
+  }
+  uint32_t buffer_ms() const { return buffer_ms_; }
  protected:
   double volume_ = 1.0;
+  uint32_t buffer_ms_ = 50;
 };
 class CountingAudioOut : public IAudioOut {
  public:
