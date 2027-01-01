@@ -117,6 +117,10 @@ class MetalRenderer final : public IVideoBackend {
                            : MTLSamplerMipFilterNearest;
         sd.lodMinClamp = c.lod_min;
         sd.lodMaxClamp = c.lod_max;
+        sd.maxAnisotropy = c.max_anisotropy ? c.max_anisotropy : 1;
+        // lodBias setter is iOS 26+; older systems keep bias 0
+        // (plan still carries it, counted in STATUS as a gap).
+        if (@available(iOS 26.0, macOS 26.0, *)) sd.lodBias = c.lod_bias;
         smp = [device_ newSamplerStateWithDescriptor:sd];
         if (!smp) return false;
       }
@@ -202,7 +206,8 @@ class MetalRenderer final : public IVideoBackend {
     desc.vertexFunction = [vs_lib newFunctionWithName:@"bkr_vertex"];
     desc.fragmentFunction = [fs_lib newFunctionWithName:@"bkr_fragment"];
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // Vertex layout: pos4 @0, color4 @16, uv0 @32 (stride 40).
+    // Vertex layout (m17): pos4 @0, color4 @16, uv mirror @32,
+    // uvs[8] @40 (8B each), normal4 @104, stride 120.
     MTLVertexDescriptor* vd = [[MTLVertexDescriptor alloc] init];
     vd.attributes[0].format = MTLVertexFormatFloat4;
     vd.attributes[0].offset = 0;
@@ -210,11 +215,9 @@ class MetalRenderer final : public IVideoBackend {
     vd.attributes[1].format = MTLVertexFormatFloat4;
     vd.attributes[1].offset = 16;
     vd.attributes[1].bufferIndex = 0;
-    // GxVertex carries one uv set; extra texcoord sets alias uv0 until
-    // the adapted vertex loader supplies per-set coordinates.
     for (uint32_t i = 0; i < key.vs.texcoord_count && i < 8; i++) {
       vd.attributes[2 + i].format = MTLVertexFormatFloat2;
-      vd.attributes[2 + i].offset = 32;
+      vd.attributes[2 + i].offset = 40 + i * 8;  // uvs[i]
       vd.attributes[2 + i].bufferIndex = 0;
     }
     vd.layouts[0].stride = sizeof(GxVertex);
@@ -256,10 +259,14 @@ class MetalRenderer final : public IVideoBackend {
     [enc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
     uint32_t textures = plan.key.ps.texture_count;
     for (uint32_t i = 0; i < textures && i < 8; i++) {
-      // Slot 0 binds the draw's uploaded texture when present (m12);
-      // every other slot / cache miss is counted white fallback.
-      auto it = (i == 0 && cmd.texture_id)
-                    ? textures_.find(cmd.texture_id) : textures_.end();
+      // Multi-map binding (m13): fragment slot i binds the GX map
+      // TEV stage i references, via the draw's per-map identities;
+      // legacy texture_id covers slot 0. Cache miss / unbound map
+      // is counted white fallback, never a wrong texture.
+      uint32_t map = i < cmd.tev.size() ? cmd.tev[i].texture : 0;
+      uint64_t tex_id = map < 8 ? cmd.map_texture_ids[map] : 0;
+      if (!tex_id && i == 0) tex_id = cmd.texture_id;
+      auto it = tex_id ? textures_.find(tex_id) : textures_.end();
       if (it != textures_.end()) {
         [enc setFragmentTexture:it->second.first atIndex:i];
         [enc setFragmentSamplerState:it->second.second atIndex:i];

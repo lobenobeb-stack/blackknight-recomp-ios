@@ -9,13 +9,15 @@ using namespace bkr;
 static void SetBpTex(uint32_t bp[256], unsigned map, uint32_t mode0) {
   unsigned base = (map & 3u) + ((map & 4u) ? 0x20u : 0u);
   bp[0x80 + base] = mode0;
+  bp[0x84 + base] = 96 << 8;  // mode1 max_lod 6.0 (m13 cap)
   bp[0x88 + base] = (64 - 1) | ((32 - 1) << 10) | (6u << 20);  // RGBA8
   bp[0x94 + base] = 0x8000 >> 5;
 }
 int main() {
   uint32_t bp[256] = {};
-  // wrap repeat/mirror, mag linear, min lin_mip_lin (5), diag lod.
-  SetBpTex(bp, 0, 1 | (2 << 2) | (1 << 4) | (5 << 5) | (1 << 8));
+  // wrap repeat/mirror, mag linear, min HW lin_mip_lin (6), diag lod.
+  // (m13 fix: BP carries TX_MIN hardware code, not GXTexFilter enum.)
+  SetBpTex(bp, 0, 1 | (2 << 2) | (1 << 4) | (6 << 5) | (1 << 8));
   auto p = PlanTextureUploadBp(bp, 0);
   assert(p.valid && p.filter_decoded && p.diag_lod);
   assert(p.wrap_s == SamplerWrap::kRepeat && p.wrap_t == SamplerWrap::kMirror);
@@ -23,20 +25,21 @@ int main() {
   assert(p.min_filter == SamplerFilter::kLinear);
   assert(p.mip_filter == SamplerFilter::kLinear);
   assert(p.mip_levels == 7);  // 64x32 full chain
-  // Plain linear min: level 0 only. Near/near-mip-near mapping.
-  SetBpTex(bp, 1, (1 << 5));
+  // Plain HW linear min (4): level 0 only. Near-mip-lin (2) mapping.
+  SetBpTex(bp, 1, (4 << 5));
   auto p1 = PlanTextureUploadBp(bp, 1);
   assert(p1.valid && p1.mip_levels == 1 && p1.mag_filter == SamplerFilter::kNearest);
+  assert(p1.min_filter == SamplerFilter::kLinear);
   SetBpTex(bp, 2, (2 << 5));
   auto p2 = PlanTextureUploadBp(bp, 2);
   assert(p2.min_filter == SamplerFilter::kNearest &&
-         p2.mip_filter == SamplerFilter::kNearest && p2.mip_levels == 7);
-  SetBpTex(bp, 3, (6 << 5));  // invalid GXTexFilter
+         p2.mip_filter == SamplerFilter::kLinear && p2.mip_levels == 7);
+  SetBpTex(bp, 3, (3 << 5));  // invalid HW mip mode
   assert(!PlanTextureUploadBp(bp, 3).valid);
   assert(!PlanTextureUploadBp(nullptr, 0).valid);
   assert(!PlanTextureUploadBp(bp, 8).valid);
   // Filter is identity: same texels, different filter -> different id.
-  SetBpTex(bp, 0, 1 | (2 << 2) | (1 << 4) | (1 << 5));
+  SetBpTex(bp, 0, 1 | (2 << 2) | (1 << 4) | (4 << 5));
   assert(PlanTextureUploadBp(bp, 0).texture_id != p.texture_id);
   assert(MipChainLevels(1024, 1024) == 11 && MipChainLevels(1, 1) == 1);
 

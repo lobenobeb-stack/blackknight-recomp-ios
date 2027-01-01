@@ -7,6 +7,8 @@ workflows:
     triggering:
       events: []  # manual only; no paid minutes without Gabe asking
     scripts:
+      - name: Static compile-risk checks (m21)
+        script: python3 tools/static_check.py
       - name: Host logic tests
         script: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

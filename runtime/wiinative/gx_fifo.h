@@ -13,10 +13,12 @@ extern "C" {
 typedef struct {
     float x, y, z;
     float nx, ny, nz;
-    float u, v;
+    float u, v;                 /* texcoord 0 mirror */
+    float uvs[8][2];            /* per-set texcoords 0-7 (m19) */
     uint8_t rgba[4];
     uint8_t has_normal;
-    uint8_t has_uv;
+    uint8_t has_uv;             /* texcoord 0 present */
+    uint8_t has_uv_mask;        /* bit n: texcoord n present (m19) */
     uint8_t position_matrix_index;
     /* Texture matrix id for texcoord 0 (GX_TEXMTX0=30, step 3,
      * GX_IDENTITY=60): CP matrix-index A bits 6-11 by default,
@@ -24,6 +26,7 @@ typedef struct {
      * bit 1). Meaningful only when texgen 0 is enabled; the
      * transform applies it in gx_metal.c, not here. */
     uint8_t tex0_matrix_index;
+    uint8_t tex_matrix_index[8]; /* per-texcoord matrix id (m19) */
 } gx_vertex;
 
 typedef enum {
@@ -165,7 +168,7 @@ typedef struct {
      * overridden per vertex by the VCD_LO matrix bytes.
      * gx_fifo_state_init sets all to GX_IDENTITY (60), matching
      * SDK init; a zeroed state that never saw a CP 0x30/0x40
-     * write reads 0 instead. Only texcoord 0 is surfaced. */
+     * write reads 0 instead. All 8 texcoords surfaced (m19). */
     uint8_t current_tex_matrix_index[8];
     /* Recorded TLUT loads, latest per dest (round-robin eviction
      * beyond GX_TLUT_LOAD_SLOTS distinct dests). */

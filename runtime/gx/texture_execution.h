@@ -28,7 +28,10 @@ struct UploadCommand {
   SamplerWrap wrap_s = SamplerWrap::kClamp, wrap_t = SamplerWrap::kClamp;
   SamplerFilter mag = SamplerFilter::kLinear, min = SamplerFilter::kLinear;
   SamplerFilter mip = SamplerFilter::kNearest;
-  float lod_min = 0, lod_max = 0;  // clamp to chain; BP LOD undecoded
+  float lod_min = 0, lod_max = 0;  // BP LOD clamp, capped to chain (m13)
+  float lod_bias = 0;              // BP lod_bias /32 (m13)
+  uint32_t max_anisotropy = 1;     // BP max_aniso 1/2/4/8 (m13)
+  bool lod_clamp = false;          // BP bias-clamp bit (m13)
 };
 struct UploadExecStats {
   uint64_t uploads = 0, rejected = 0, levels_uploaded = 0;
@@ -73,8 +76,17 @@ inline std::vector<UploadCommand> PlanUploadExecution(
   smp.texture_id = p.texture_id;
   smp.wrap_s = p.wrap_s; smp.wrap_t = p.wrap_t;
   smp.mag = p.mag_filter; smp.min = p.min_filter; smp.mip = p.mip_filter;
-  smp.lod_min = 0;
-  smp.lod_max = p.mip_levels > 1 ? float(p.mip_levels - 1) : 0;
+  // Sampler LOD window: BP min/max when decoded, capped to the
+  // uploaded chain; min never exceeds max (Metal clamp order).
+  float chain_max = p.mip_levels > 1 ? float(p.mip_levels - 1) : 0;
+  smp.lod_max = p.lod_decoded && p.lod_max < chain_max ? p.lod_max
+                                                       : chain_max;
+  smp.lod_min = p.lod_decoded ? p.lod_min : 0;
+  if (smp.lod_min > smp.lod_max) smp.lod_min = smp.lod_max;
+  if (smp.lod_min < 0) smp.lod_min = 0;
+  smp.lod_bias = p.lod_decoded ? p.lod_bias : 0;
+  smp.max_anisotropy = p.lod_decoded ? p.max_anisotropy : 1;
+  smp.lod_clamp = p.lod_decoded && p.lod_clamp;
   cmds.push_back(smp);
   st.uploads++;
   st.levels_uploaded += level_count;
@@ -83,12 +95,20 @@ inline std::vector<UploadCommand> PlanUploadExecution(
 
 // Sampler cache key: wrap+filter+LOD clamp identity.
 inline uint64_t SamplerKey(const TextureUploadPlan& p) {
+  // LOD fields quantized back to their BP fixed-point units so the
+  // key is exact, not float-hash dependent (m13).
   uint64_t k = (uint64_t)(uint8_t)p.wrap_s |
                (uint64_t)(uint8_t)p.wrap_t << 2 |
                (uint64_t)(uint8_t)p.mag_filter << 4 |
                (uint64_t)(uint8_t)p.min_filter << 5 |
                (uint64_t)(uint8_t)p.mip_filter << 6 |
-               (uint64_t)p.mip_levels << 8;
+               (uint64_t)p.mip_levels << 8 |
+               (uint64_t)(uint32_t)(p.lod_min * 16.0f + 0.5f) << 16 |
+               (uint64_t)(uint32_t)(p.lod_max * 16.0f + 0.5f) << 24 |
+               (uint64_t)(uint32_t)(int32_t)(p.lod_bias * 32.0f) << 32 |
+               (uint64_t)p.max_anisotropy << 40 |
+               (uint64_t)(p.lod_clamp ? 1 : 0) << 44 |
+               (uint64_t)(p.lod_decoded ? 1 : 0) << 45;
   return k;
 }
 

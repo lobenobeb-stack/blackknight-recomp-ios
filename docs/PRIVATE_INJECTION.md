@@ -15,3 +15,12 @@
   has no ISO importer and no emulator; Gabe's own extracted data is
   injected locally, never uploaded/committed/distributed. FS/DI
   slices (runtime/ios/ios_fs_di.h) serve only that embedded tree.
+
+- Milestone 20 implemented: `tools/inject_private.py --ipa clean.ipa
+  --private-dir <dir> --out private.ipa` on Gabe's PC only. Private
+  dir: `GameData/main.dol`, optional `Artwork/background.jpg|png`,
+  `manifest.json` {game_id RENE8P, entry_pc, function_count,
+  dol_sha256, generated_sha256, placeholder:false}. Tool refuses
+  overwrite/re-injection/wrong-region/placeholder/hash-mismatch and
+  uploads nothing. App validates via GeneratedManifest/EvaluateBootEx
+  (runtime/kernel/generated_manifest.h). No ISO importer anywhere.

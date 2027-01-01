@@ -451,14 +451,19 @@ static int parse_vertex(const gx_fifo_state *state, unsigned vat_index,
     vertex->rgba[3] = 255;
     vertex->position_matrix_index = state->current_matrix_index;
     vertex->tex0_matrix_index = state->current_tex_matrix_index[0];
+    for (unsigned i = 0; i < 8; i++)
+        vertex->tex_matrix_index[i] = state->current_tex_matrix_index[i];
     /* Matrix indices come first, one byte each: VCD_LO bit 0 is
      * the position/normal index, bits 1-8 the Tex0-Tex7 texture
-     * matrix indices. Only Tex0 is surfaced (texcoord 0). */
+     * matrix indices, surfaced per texcoord (m19). */
     for (unsigned i = 0; i < 9; i++) {
         if (state->vcd_lo & (1u << i)) {
             /* Matrix index byte: low 6 bits select the row. */
             if (i == 0) vertex->position_matrix_index = *p & 0x3fu;
-            else if (i == 1) vertex->tex0_matrix_index = *p & 0x3fu;
+            else {
+                vertex->tex_matrix_index[i - 1] = *p & 0x3fu;
+                if (i == 1) vertex->tex0_matrix_index = *p & 0x3fu;
+            }
             p++;
         }
     }
@@ -493,23 +498,35 @@ static int parse_vertex(const gx_fifo_state *state, unsigned vat_index,
         case 2:
             read_color(element, desc->comp_type, desc->has_alpha, vertex->rgba);
             break;
-        case 4:
-            vertex->u = read_component(element, desc->comp_type, desc->shift);
-            vertex->v = desc->components == 2
-                ? read_component(element + comp_size, desc->comp_type, desc->shift)
-                : 0.0f;
-            vertex->has_uv = 1;
-            break;
-        default:
-            break; /* Consumed, not surfaced yet (color1, tex1-7). */
+        default: /* texcoords 0-7 (m19: tex1-7 surfaced, not dropped) */
+            if (attr >= 4) {
+                unsigned n = attr - 4;
+                vertex->uvs[n][0] =
+                    read_component(element, desc->comp_type, desc->shift);
+                vertex->uvs[n][1] = desc->components == 2
+                    ? read_component(element + comp_size, desc->comp_type,
+                                     desc->shift)
+                    : 0.0f;
+                vertex->has_uv_mask |= (uint8_t)(1u << n);
+                if (n == 0) {
+                    vertex->u = vertex->uvs[0][0];
+                    vertex->v = vertex->uvs[0][1];
+                    vertex->has_uv = 1;
+                }
+            }
+            break; /* color1 consumed, not surfaced */
         }
         p += stream_size(desc);
     }
     (void)vat_index;
-    return isfinite(vertex->x) && isfinite(vertex->y) && isfinite(vertex->z) &&
-                   isfinite(vertex->u) && isfinite(vertex->v)
-               ? 0
-               : -2;
+    if (!isfinite(vertex->x) || !isfinite(vertex->y) ||
+        !isfinite(vertex->z))
+        return -2;
+    for (unsigned n = 0; n < 8; n++)
+        if ((vertex->has_uv_mask & (1u << n)) &&
+            (!isfinite(vertex->uvs[n][0]) || !isfinite(vertex->uvs[n][1])))
+            return -2;
+    return 0;
 }
 
 /* MatrixIndexA/B word decode, shared by CP 0x30/0x40 and the

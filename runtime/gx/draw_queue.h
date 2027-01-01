@@ -15,15 +15,26 @@ enum class Primitive : uint8_t { kTriangles, kTriangleStrip, kQuads, kLines };
 struct GxVertex {
   float pos[4] = {0, 0, 0, 1};
   float color[4] = {1, 1, 1, 1};
-  float uv[2] = {0, 0};
+  float uv[2] = {0, 0};        // set 0 mirror (legacy readers)
+  float uvs[8][2] = {};        // per-set texcoords (m17)
+  float normal[4] = {0, 0, 1, 0};
+  void SetUv(unsigned set, float u, float v) {
+    if (set >= 8) return;
+    uvs[set][0] = u; uvs[set][1] = v;
+    if (set == 0) { uv[0] = u; uv[1] = v; }
+  }
 };
+static_assert(sizeof(GxVertex) == 120, "pos16+color16+uv8+uvs64+normal16");
 struct DrawCmd {
   Primitive prim = Primitive::kTriangles;
   uint32_t vertex_count = 0;
   VSKey vs;
   PSKey ps;
   std::vector<TevStage> tev;      // empty = default modulation stages
-  uint64_t texture_id = 0;
+  uint64_t texture_id = 0;  // legacy slot-0/map-0 identity
+  // Per-GX-map upload identities (milestone 13): encoder slot i
+  // binds map_texture_ids[tev[i].texture]; 0 = white fallback.
+  uint64_t map_texture_ids[8] = {};
   std::vector<GxVertex> vertices; // empty until vertex loader lands
 };
 class DrawQueue {

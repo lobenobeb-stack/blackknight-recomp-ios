@@ -25,6 +25,11 @@ struct VertexLoaderStats {
   uint64_t dropped_nonfinite_triangles = 0;
   uint64_t unsupported_tev_inputs = 0;
   uint64_t unsupported_alpha_logic = 0;
+  uint64_t maps_bound = 0;       // valid BP map plans (m13)
+  uint64_t maps_unbound = 0;     // maps with no valid BP binding
+  uint64_t tev_order_applied = 0;  // stages w/ BP 0x28 texmap (m14)
+  uint64_t tev_tex_disabled = 0;   // TEXC/TEXA but tex_enable=0
+  uint64_t tev_texcoord_aliased = 0;  // stage set absent in FIFO
 };
 
 // GX color input numbering (gx_metal.h): 0 CPREV 1 APREV 2 C0 3 A0
@@ -108,12 +113,23 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
       g.pos[0] = v.position[0]; g.pos[1] = v.position[1];
       g.pos[2] = v.position[2] + v.position[3]; g.pos[3] = v.position[3];
       for (int k = 0; k < 4; k++) g.color[k] = v.color[k];
-      g.uv[0] = v.uv[0]; g.uv[1] = v.uv[1];
+      // Per-set texcoords (m19): real FIFO sets when present;
+      // absent sets alias uv0 and aliasing is counted per stage
+      // below only when no vertex carried that set.
+      for (unsigned s2 = 0; s2 < 8; s2++)
+        if (v.has_uv_mask & (1u << s2))
+          g.SetUv(s2, v.uvs[s2][0], v.uvs[s2][1]);
+        else
+          g.SetUv(s2, v.uv[0], v.uv[1]);
+      for (int k = 0; k < 4; k++) g.normal[k] = v.normal[k];
       out.vertices.push_back(g);
     }
   }
   if (out.vertices.empty()) return false;
   out.vertex_count = (uint32_t)out.vertices.size();
+  uint8_t uv_mask_union = 0;
+  for (size_t i = 0; i < rec.vertex_count; i++)
+    uv_mask_union |= verts[rec.vertex_start + i].has_uv_mask;
 
   // Per-draw TEV/pipeline state from the record snapshot (his code).
   gx_fifo_state snap;
@@ -144,6 +160,20 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
       t.alpha_scale = MapTevScale(c.alpha_scale);
       t.color_clamp = c.color_clamp != 0;
       t.alpha_clamp = c.alpha_clamp != 0;
+      // TEV order (m14, Gabe gx_metal BP 0x28 decode): stage binds
+      // its real texmap/texcoord. Disabled texmap keeps slot 0
+      // identity but is counted when the stage reads TEXC/TEXA;
+      // texcoord>0 aliases uv0 (GxVertex has one set), counted.
+      t.texture = c.texmap;
+      t.texcoord = c.texcoord;
+      if (c.tex_enable) st.tev_order_applied++;
+      else if (c.color_a == 8 || c.color_b == 8 || c.color_c == 8 ||
+               c.color_d == 8 || c.color_a == 9 || c.color_b == 9 ||
+               c.color_c == 9 || c.color_d == 9 || c.alpha_a == 4 ||
+               c.alpha_b == 4 || c.alpha_c == 4 || c.alpha_d == 4)
+        st.tev_tex_disabled++;
+      if (c.texcoord > 0 && !(uv_mask_union & (1u << c.texcoord)))
+        st.tev_texcoord_aliased++;  // set absent: uv0 alias (m19)
       out.tev.push_back(t);
     }
     // Alpha test: encoder supports one compare. Representable forms:
@@ -173,17 +203,32 @@ inline bool ConvertDrawRecord(const gx_draw_record& rec,
     out.vs.fog = out.ps.fog = cfg.fog.enabled != 0;
     out.vs.lighting = cfg.lighting.enabled != 0;
   }
-  out.vs.texcoord_count = 1;
-  out.ps.texture_count = 1;  // encoder binds white fallback if unbound
-  // Unified identity (m12): BP plan id the encoder upload cache keys
-  // on; legacy addr/format id only when no valid BP binding exists
-  // (encoder then white-fallbacks, counted).
+  uint32_t tc = 1;
+  for (auto& t : out.tev) if (t.texcoord + 1 > tc) tc = t.texcoord + 1;
+  out.vs.texcoord_count = tc > 8 ? 8 : tc;
+  // Encoder fragment slots = TEV stages (cap 8, m13 multi-map);
+  // slot i binds map tev[i].texture, now the real BP 0x28 texmap
+  // (m14). Every valid map identity is carried for the cache.
+  uint32_t slots = out.tev.empty() ? 1 : (uint32_t)out.tev.size();
+  out.ps.texture_count = slots > 8 ? 8 : slots;
+  // Unified identity (m12/m13): BP plan id per map, the encoder
+  // upload cache keys on it; legacy addr/format id only for map 0
+  // when no valid BP binding exists (white fallback, counted).
   out.texture_id = 0;
-  if (rec.state.tex0_valid) {
-    auto plan = PlanTextureUploadBp(snap.bp, 0);
-    out.texture_id = plan.valid
-        ? plan.texture_id
-        : (((uint64_t)rec.state.tex0_address << 32) | rec.state.tex0_format);
+  for (unsigned map = 0; map < 8; map++) {
+    auto plan = PlanTextureUploadBp(snap.bp, map);
+    if (plan.valid) {
+      out.map_texture_ids[map] = plan.texture_id;
+      st.maps_bound++;
+    } else {
+      st.maps_unbound++;
+    }
+  }
+  if (out.map_texture_ids[0]) {
+    out.texture_id = out.map_texture_ids[0];
+  } else if (rec.state.tex0_valid) {
+    out.texture_id =
+        ((uint64_t)rec.state.tex0_address << 32) | rec.state.tex0_format;
   }
   st.draws_out++;
   st.vertices_out += out.vertex_count;

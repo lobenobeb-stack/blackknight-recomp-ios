@@ -18,7 +18,9 @@ typedef struct {
                           projection: -w<=x,y<=w, -w<=z<=0
                           (z/w in [-1,0], near=-1, far=0) */
     float color[4];
-    float uv[2];
+    float uv[2];        /* texcoord 0 mirror */
+    float uvs[8][2];    /* per-set texcoords (m19) */
+    uint8_t has_uv_mask;
     float normal[4]; /* xyz + 0; matches MSL float4 layout */
 } gx_metal_vertex;
 
@@ -81,8 +83,8 @@ int gx_metal_shader_source(const gx_tev_stage *stages, size_t stage_count,
  * 6 C2, 7 A2, 8 TEXC, 9 TEXA, 10 RASC, 11 RASA, 12 ONE, 13 HALF,
  * 14 KONST, 15 ZERO; alpha inputs 0 APREV, 1 A0, 2 A1, 3 A2,
  * 4 TEXA, 5 RASA, 6 KONST, 7 ZERO. TEXC/TEXA sample texture(0)
- * with the vertex UV (only map 0 is bound by the host; per-stage
- * texmap/texcoord order BP 0x28-0x2f and swap tables are not
+ * with the vertex UV (per-stage texmap/texcoord order BP
+ * 0x28-0x2f decoded since milestone 14; swap tables are not
  * applied), RASC/RASA are the (lit) vertex color. Dest regs
  * 0 prev, 1-3 = C0-C2; color dest writes rgb, alpha dest writes a.
  * Initial regs come from BP 0xE0-0xE7 reg colors (signed 11-bit
@@ -103,6 +105,12 @@ typedef struct {
     int color_subtract, alpha_subtract;
     int color_clamp, alpha_clamp;
     unsigned kcsel, kasel;
+    /* TEV order, BP 0x28+s/2 (milestone 14): two stages per
+     * register, 12 bits each at shift (s&1)*12 -- texmap bits
+     * 0-2, texcoord bits 3-5, texmap-enable bit 6, color
+     * channel bits 7-9 (7 = GX_COLOR_NULL). */
+    uint8_t texmap, texcoord, color_channel;
+    int tex_enable;
 } gx_tev_stage_config;
 
 /* Fog from BP 0xEE-0xF2 (YAGCD TEV_FOG_PARAM_0..3 + color):

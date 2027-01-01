@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Medieval crimson/gold launcher, always horizontal. Settings persist via
 // AppStorage; they are read by the runtime shell when the adapted core
@@ -24,6 +25,17 @@ struct LauncherView: View {
     private let crimson = Color(red: 0.45, green: 0.03, blue: 0.08)
     private let gold = Color(red: 0.85, green: 0.65, blue: 0.15)
 
+    // Gabe's private background, injected locally into the bundle
+    // (Artwork/background.jpg|png or background.jpg|png). Never in
+    // git/CI; absent = medieval gradient fallback, stated in UI.
+    private var backgroundImage: UIImage? {
+        let bundle = Bundle.main.bundlePath
+        for rel in ["/Artwork/background.jpg", "/Artwork/background.png",
+                    "/background.jpg", "/background.png"] {
+            if let img = UIImage(contentsOfFile: bundle + rel) { return img }
+        }
+        return nil
+    }
     private var privateDataInjected: Bool {
         let bundle = Bundle.main.bundlePath
         return FileManager.default.fileExists(
@@ -32,9 +44,14 @@ struct LauncherView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [crimson, .black],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            if let bg = backgroundImage, !playing {
+                Image(uiImage: bg).resizable().scaledToFill()
+                    .overlay(Color.black.opacity(0.45)).ignoresSafeArea()
+            } else {
+                LinearGradient(colors: [crimson, .black],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            }
             if playing {
                 GameView(opacity: touchOpacity, leftHanded: leftHanded) {
                     playing = false
@@ -66,8 +83,8 @@ struct LauncherView: View {
                     .cornerRadius(8)
             }
             Spacer()
-            Text(privateDataInjected ? "Private data: injected"
-                                     : "Private data: not injected")
+            Text((backgroundImage != nil ? "Background: injected · " : "Background: gradient · ") + (privateDataInjected ? "Private data: injected"
+                                     : "Private data: not injected"))
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.7))
         }

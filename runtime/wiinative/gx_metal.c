@@ -184,8 +184,17 @@ static void transform_one(const gx_vertex *src, const float modelview[12],
         v->color[ch] = src->rgba[ch] / 255.0f;
     v->uv[0] = src->u;
     v->uv[1] = src->v;
-    if (texgen && texgen->apply && tex_matrix)
+    for (unsigned n = 0; n < 8; n++) {
+        v->uvs[n][0] = src->uvs[n][0];
+        v->uvs[n][1] = src->uvs[n][1];
+    }
+    v->has_uv_mask = src->has_uv_mask;
+    if (texgen && texgen->apply && tex_matrix) {
         texgen0_apply(src, texgen, tex_matrix, v->uv);
+        v->uvs[0][0] = v->uv[0];
+        v->uvs[0][1] = v->uv[1];
+        v->has_uv_mask |= 1u;
+    }
     if (normal_matrix && src->has_normal) {
         /* GX does not renormalize; lighting is not modelled yet. */
         v->normal[0] = normal_matrix[0] * src->nx +
@@ -440,6 +449,13 @@ int gx_tev_config_from_state(const gx_fifo_state *state,
                                  (s & 1) ? 14 : 4, 10);
         stage->kcsel = ksel & 0x1fu;
         stage->kasel = (ksel >> 5) & 0x1fu;
+        /* TEV order (BP 0x28+s/2, 12 bits/stage, milestone 14). */
+        unsigned order = bp_field(state->bp[0x28 + s / 2],
+                                  (s & 1) ? 12 : 0, 12);
+        stage->texmap = order & 7u;
+        stage->texcoord = (order >> 3) & 7u;
+        stage->tex_enable = (order >> 6) & 1u;
+        stage->color_channel = (order >> 7) & 7u;
         if (stage->color_bias == 3 || stage->alpha_bias == 3)
             config->compare_unsupported = 1;
     }

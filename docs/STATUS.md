@@ -1,10 +1,67 @@
-# Status — 2026-12-31 (milestone 12: encoder MTLTexture upload/binding execution + GX mip/BP filter + indirect matrix, no ISO importer)
+# Status — 2026-12-31 (milestones 19-21: FIFO per-set texcoord decode, generated-code privacy + local injection tool, CI static checks, no ISO importer)
 
 Honest status: **NOT playable. No first-level proof. No iPhone proof.**
 This build is the launcher shell + runtime skeleton; Play shows the
 Metal spike and touchscreen test, and says so on screen.
 
 ## Done
+- Milestones 19-21 (this run, toward first level, still NOT playable):
+  m19 FIFO per-set texcoords end-to-end: Gabe gx_fifo parse_vertex
+  now surfaces tex0-7 (uvs[8][2], has_uv_mask, tex_matrix_index[8]
+  incl. per-vertex VCD_LO matrix bytes; non-finite set rejected),
+  gx_metal_vertex carries sets+mask (texgen0 writes set0), and
+  vertex_loader uses real sets -- tev_texcoord_aliased now counts
+  only stages whose set no vertex carried. Synthetic FIFO test
+  (CP VCD/VAT + triangles, distinct tex0/1/2) proves decode.
+  m20 generated-code privacy route implemented in code:
+  runtime/kernel/generated_manifest.h (region/entry/count/sha256/
+  placeholder/count-mismatch validation, EvaluateBootEx full gate)
+  + tools/inject_private.py local Windows injection (clean unsigned
+  IPA + private GameData/Artwork/manifest.json -> private IPA;
+  refuses overwrite, re-injection, wrong region, placeholder, dol
+  hash mismatch; uploads nothing, prints no contents). Generated
+  code stays private/local, linked in place of placeholder only in
+  private builds; manifest embeds hashes/counts only.
+  m21 CI compile-risk reduction: tools/static_check.py (project.yml
+  sources exist, Swift<->BKRBridge symbols, Info.plist parses, no
+  fileImporter/documentPicker ISO-importer UI, placeholder dispatch
+  empty, .gitignore private coverage, CI ctest+xcodebuild present,
+  brace balance) wired into GitHub + Codemagic before build and
+  into ctest. Bridge self-test covers m19/m20, status milestone 21.
+  Tests: fresh Release build ctest 25/25 (incl. test_tools synthetic
+  injection + static_check). Swift/Metal/ObjC++ macOS compile still
+  CI-gated/unproven. Milestones 13-21 local only, not pushed.
+- Milestones 16-18 (this run, toward playable, still NOT playable):
+  m16 runtime/audio/ax_pipeline.h: bounded DSP-mailbox-style HLE
+  queue (init/voice start-stop/volume/pan/pitch/master, pre-init
+  and invalid rejected counted) -> AxMixer 32kHz block -> AI DMA
+  -> SRC 48kHz; exact DSP mailbox timing not claimed.
+  m17 per-set texcoords: GxVertex uvs[8] + normal (stride 120),
+  vertex_loader populates all sets + texcoord_count from TEV
+  stages, Metal vertex descriptor offsets 40+i*8. Source
+  gx_metal_vertex still carries one uv set, so sets start equal
+  and aliasing remains counted (FIFO per-set decode is a gate).
+  m18 indirect BP packed decode (0x06-0x0E matrices 11-bit/1024 +
+  scale_exp-17, TEV indirect 0x10+, RAS1_IREF 0x27, RAS1_SS
+  scales; public libogc/mkwiiki layouts, concepts only), format
+  truncation 8/5/4/3-bit, IndirectStageFromBp, and
+  EvaluateLightingEx cos/distance attenuation + Blinn specular
+  host reference. Bridge self-test covers m16/m18.
+  Launcher addendum verified: medieval crimson/gold horizontal
+  Home/Display/Graphics/Controls/Settings, persisted settings,
+  touchscreen overlay, private GameData detection, and now
+  private background detection (Artwork/background.jpg|png in
+  bundle, gradient fallback stated in header; no artwork pulled).
+  All integrated WiiNative modules (wpad_hle, gx_texture,
+  gx_fifo, disc_fs, gx_metal, gx_softfb) are wired in BOTH
+  CMake bkr_spike and ios/project.yml app target (verified).
+  Unavailable/coupled honestly: only other WiiNative source on
+  this machine is workspace/wiinative-fix/game_session.c (+tests,
+  duplicate wpad_hle.c) without game_session.h/disc_fs.h/
+  ios_ipc.h/interpreter deps, so it cannot compile self-contained
+  and was not integrated; larger WiiNative files (ios_ipc,
+  wii_hle, ppc_cpu, boot_harness, LauncherApp.swift) are not on
+  this machine. Milestones 13-18 local only, not pushed.
 - Medieval crimson/gold horizontal SwiftUI launcher (Home/Display/
   Graphics/Controls/Settings), touchscreen overlay, persisted settings,
   private-data detection, runtime status + self-test via ObjC++ bridge.
@@ -15,7 +72,60 @@ Metal spike and touchscreen test, and says so on screen.
   and ring buffers, touch->WPAD mapping, AVAudioEngine backend + ring.
 - GPL-2.0 LICENSE + NOTICE credit (yunophilia/BlackKnightRecomp,
   Dolphin-derived parts GPL-2.0-or-later). No game data/generated code.
-- Host regression tests 15/15 (guest memory, fiber, MSL, milestones 1-12).
+- Host regression tests 21/21 (guest memory, fiber, MSL, milestones 1-18).
+- Milestone 15: Gabe said take stuff from internet about how Wii
+  emulators do video/audio, no ISO importer. Research (public docs,
+  concepts only, no closed code copied): Dolphin write-ups describe
+  DSP/AX mixing at 32 kHz, AI DMA feeding 32 bytes at a time (8
+  stereo s16 frames, 4 kHz cadence), hardware SRC 32->48 kHz before
+  DAC (delroth.net/posts/emulating-gamecube-audio-dolphin/; Dolphin
+  GPLv2+ HW/DSP + AudioCommon/Mixer descriptions); WiiBrew Hardware/GX
+  confirms EFB->XFB copy via BP 0x49/0x4A/0x4B/0x4D/0x52, copy
+  filters 0x01-0x04 (0x666666 plain), EFB max 640x528, VI NTSC
+  720x480 -- already covered by m8/m9 softfb + efb_xfb_metal seams,
+  so audio was the real gap (mixer jumped straight to 48 kHz).
+  New runtime/audio/ai_dma.h: AiDma latch/irq-at-start/address
+  +32/block/remaining/underrun-counted silence, Src32To48 exact 2:3
+  phase-continuous linear SRC (hardware filter simplified, stated),
+  AiPipeline block->12 frames @48k (first block 11, lookahead).
+  Bridge self-test covers it. test_milestone15 synthetic only.
+  Metal/ObjC++ compile still CI-gated. No private data pulled.
+- Milestone 14: Gabe said use my WiiNative. Original WiiNative
+  source beyond integrated modules on this machine is only
+  workspace/wiinative-fix/game_session.c (4796 lines) without its
+  game_session.h/interpreter deps, so it cannot be integrated
+  whole; instead deepened integrated gx_metal: TEV-order decode
+  BP 0x28-0x2F (two stages/reg, 12 bits each: texmap 0-2,
+  texcoord 3-5, enable 6, color channel 7-9) into
+  gx_tev_stage_config, vertex_loader now sets stage.texture/
+  texcoord from it (encoder slot i binds the real map), counted
+  stats tev_order_applied/tev_tex_disabled (TEXC/TEXA with
+  enable=0)/tev_texcoord_aliased (texcoord>0 aliases uv0, one
+  uv set in GxVertex -- stated gap). Bridge self-test covers
+  decode. test_milestone14 synthetic only (all 16 stages +
+  loader maps 2/5/2). Metal .mm compile still CI-gated. No
+  private data pulled.
+- Milestone 13: BP LOD decode + multi-map binding. Real bug fixed:
+  milestone 12 decoded mode0 min_filter as GXTexFilter enum order,
+  but BP carries hardware TX_MIN code (SDK GX2HWFiltConv
+  {0,4,1,5,2,6}): bit2 linear base, low2 mip mode (0 none,
+  1 mip_near, 2 mip_lin, 3 invalid/rejected). PlanTextureUploadBp
+  now also decodes mode0 lod_bias (bits 9-16 signed /32),
+  max_aniso (bits 19-20, 1/2/4/8), lod_clamp (bit 21), and mode1
+  (0x84+map) min/max LOD (/16); mip chain capped at
+  floor(max_lod)+1 levels. Sampler execution command + SamplerKey
+  carry LOD window (capped to chain, min<=max), bias, aniso;
+  metal_renderer.mm sets maxAnisotropy and lodBias under
+  @available(iOS 26) (older iOS keeps bias 0 -- stated gap).
+  Multi-map encoder binding beyond slot 0: DrawCmd carries
+  map_texture_ids[8], vertex_loader fills every valid BP map plan
+  (maps_bound/maps_unbound counted) and sizes fragment slots to
+  TEV stages (cap 8); encoder slot i binds map tev[i].texture,
+  white fallback counted on miss. TEV-order texmap decode
+  (BP 0x28) still a gate, so stage.texture defaults to map 0.
+  Bridge self-test covers LOD/aniso/clamp. test_milestone13
+  synthetic only. Metal .mm compile still CI-gated. No private
+  data pulled.
 - Milestone 12: encoder execution seams
   (runtime/gx/texture_execution.h + metal_renderer.mm):
   PlanUploadExecution validates decoded mip-level buffers exact and
@@ -118,14 +228,20 @@ Metal spike and touchscreen test, and says so on screen.
 - Upstream re-check: HEAD still 497c6526 (2026-11-16), dormant.
 
 ## Not done / remaining gates
-1. Private-repo push + first CI run (macOS compile of Swift/Metal/ObjC++
-   is unproven until then).
+1. First successful CI run: milestone 12 was pushed to the private
+   repo 2026-12-31, but GitHub macOS runner is billing-blocked;
+   Codemagic free route vs public repo decision pending with Gabe.
+   macOS compile of Swift/Metal/ObjC++ is unproven until then.
+   Milestones 13-21 are local only, not yet pushed.
 2. SideStore install + on-phone launcher/spike/self-test verification.
-3. Generated-code privacy route decision (private repo vs secure files).
+3. Generated-code privacy: route implemented m20 (local generation +
+   manifest + local injection, nothing uploaded); remaining is Gabe
+   running the recompiler on his PC and a private build linking it.
 4. Adapt upstream runtime (cpu/kernel/hw/Wii-IOS/GX front-end/AX/WPAD)
-   under GPL with per-file notices; multi-map encoder binding beyond
-   slot 0, BP LOD clamp/bias + indirect packed decode, specular/
-   attenuation (execution/filter/mip/matrix seams done, m12).
+   under GPL with per-file notices; per-set texcoord FIFO decode done m19,
+   indirect packed decode + specular/attenuation done m18
+   (multi-map + BP LOD m13; lodBias needs
+   iOS 26 sampler API, older iOS samples with bias 0).
 5. Private generated code + GameData injection on Windows, boot to
    title/menu, input/audio/saves, first level, FPS/thermals on iPhone.
    Only after that: playable claim.

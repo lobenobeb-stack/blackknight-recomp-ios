@@ -9,6 +9,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Static compile-risk checks (m21)
+        run: python3 tools/static_check.py
       - name: Host logic tests (fiber/memory/MSL/TEV/touch/audio)
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

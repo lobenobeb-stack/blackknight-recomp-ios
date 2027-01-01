@@ -8,6 +8,7 @@
 // invalid bindings/copies are rejected and counted, unbound stages
 // resolve to the documented white fallback and are counted.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -37,6 +38,14 @@ struct TextureUploadPlan {
   SamplerFilter mip_filter = SamplerFilter::kNearest;
   bool diag_lod = false;
   bool filter_decoded = false;  // true only from BP mode0 (m12)
+  // BP LOD state (milestone 13): mode1 min/max LOD are 8-bit fixed
+  // point /16, mode0 lod_bias is signed 8-bit /32, max_aniso is
+  // 2-bit (1/2/4/8), lod_clamp is the bias-clamp bit. Defaults are
+  // the undecoded-plan values (level 0 only, no bias, aniso 1).
+  float lod_min = 0, lod_max = 0, lod_bias = 0;
+  uint32_t max_anisotropy = 1;
+  bool lod_clamp = false;
+  bool lod_decoded = false;  // true only from BP mode0+mode1 (m13)
   bool valid = false;
 };
 
@@ -103,42 +112,65 @@ inline std::vector<MipLevelPlan> PlanMipChain(const TextureUploadPlan& p) {
   return out;
 }
 
-// BP mode0 filter decode (milestone 12). Low byte layout (YAGCD /
-// WiiBrew GX texture registers, cross-checked with Gabe's wrap bits
-// in gx_metal_texture_from_bp): wrap_s 0-1, wrap_t 2-3, mag_filter
-// bit 4 (0 near, 1 linear), min_filter bits 5-7 (GXTexFilter:
-// 0 near, 1 linear, 2 near_mip_near, 3 lin_mip_near, 4 near_mip_lin,
-// 5 lin_mip_lin; 6-7 invalid), diag_lod bit 8. BP LOD clamp/bias
-// fields are NOT decoded yet: sampler LOD clamps to the chain.
-// Mip-filtered min modes plan the full guest mip chain; plain
-// near/linear plan level 0 only, matching GX sampling.
+// BP mode0/mode1 filter+LOD decode (milestones 12-13). Mode0 low
+// bits (YAGCD/WiiBrew GX texture registers; Dolphin TexMode0 layout
+// cross-checked 2026-12-31): wrap_s 0-1, wrap_t 2-3, mag_filter
+// bit 4 (0 near, 1 linear), min_filter bits 5-7 in HARDWARE TX_MIN
+// encoding (not GXTexFilter enum order -- the SDK converts via
+// GX2HWFiltConv {0,4,1,5,2,6}): bit 2 of the field = linear base,
+// low 2 bits = mip mode (0 none, 1 mip_near, 2 mip_lin, 3 invalid),
+// so 0 near, 1 near_mip_near, 2 near_mip_lin, 4 linear,
+// 5 lin_mip_near, 6 lin_mip_lin; 3 and 7 are rejected. diag_lod
+// bit 8, lod_bias bits 9-16 signed /32, pad 17-18, max_aniso
+// bits 19-20 (1<<n), lod_clamp bit 21. Mode1 (0x84+map, maps 4-7
+// at +0x20): min_lod bits 0-7 /16, max_lod bits 8-15 /16.
+// Mip-filtered modes plan the guest mip chain capped at
+// floor(max_lod)+1 levels (hardware never samples past max_lod);
+// plain near/linear plan level 0 only, matching GX sampling.
 inline TextureUploadPlan PlanTextureUploadBp(const uint32_t bp[256],
                                              unsigned map) {
   gx_metal_texture t{};
-  if (!bp || gx_metal_texture_from_bp(bp, map, &t) != 0)
+  if (!bp || map > 7 || gx_metal_texture_from_bp(bp, map, &t) != 0)
     return TextureUploadPlan{};
   TextureUploadPlan p = PlanTextureUpload(t);
   if (!p.valid) return p;
-  unsigned reg = 0x80 + (map & 3u) + ((map & 4u) ? 0x20u : 0u);
-  uint32_t mode0 = bp[reg];
+  unsigned base = (map & 3u) + ((map & 4u) ? 0x20u : 0u);
+  uint32_t mode0 = bp[0x80 + base];
+  uint32_t mode1 = bp[0x84 + base];
   unsigned minf = (mode0 >> 5) & 7u;
-  if (minf > 5) return TextureUploadPlan{};
+  unsigned mip_mode = minf & 3u;
+  if (mip_mode == 3) return TextureUploadPlan{};
   p.mag_filter = (mode0 & 0x10u) ? SamplerFilter::kLinear
                                  : SamplerFilter::kNearest;
-  p.min_filter = (minf == 1 || minf == 3 || minf == 5)
-                     ? SamplerFilter::kLinear : SamplerFilter::kNearest;
-  p.mip_filter = (minf == 4 || minf == 5) ? SamplerFilter::kLinear
-                                           : SamplerFilter::kNearest;
+  p.min_filter = (minf & 4u) ? SamplerFilter::kLinear
+                             : SamplerFilter::kNearest;
+  p.mip_filter = mip_mode == 2 ? SamplerFilter::kLinear
+                               : SamplerFilter::kNearest;
   p.diag_lod = (mode0 & 0x100u) != 0;
-  p.mip_levels = minf >= 2 ? MipChainLevels(p.width, p.height) : 1;
+  int32_t bias_raw = (int32_t)((mode0 >> 9) & 0xffu);
+  if (bias_raw & 0x80) bias_raw -= 0x100;
+  p.lod_bias = bias_raw / 32.0f;
+  p.max_anisotropy = 1u << ((mode0 >> 19) & 3u);
+  p.lod_clamp = (mode0 & (1u << 21)) != 0;
+  p.lod_min = (mode1 & 0xffu) / 16.0f;
+  p.lod_max = ((mode1 >> 8) & 0xffu) / 16.0f;
+  if (mip_mode != 0) {
+    uint32_t by_lod = (uint32_t)p.lod_max + 1;
+    uint32_t full = MipChainLevels(p.width, p.height);
+    p.mip_levels = by_lod < full ? by_lod : full;
+    if (p.mip_levels < 1) p.mip_levels = 1;
+  } else {
+    p.mip_levels = 1;
+  }
   p.filter_decoded = true;
-  // Filter/mips are part of upload identity: same texels sampled
+  p.lod_decoded = true;
+  // Filter/LOD are part of upload identity: same texels sampled
   // differently need a distinct MTLTexture/sampler pair.
   uint64_t h = p.texture_id;
   auto mix = [&](uint64_t v) {
     for (int i = 0; i < 8; i++) { h ^= (v >> (i * 8)) & 0xff; h *= 1099511628211ull; }
   };
-  mix(mode0 & 0x1ffu); mix(p.mip_levels);
+  mix(mode0 & 0x3fffffu); mix(mode1 & 0xffffu); mix(p.mip_levels);
   p.texture_id = h ? h : 1;
   return p;
 }
@@ -380,5 +412,109 @@ inline bool EvaluateLighting(const LightingUniforms& u,
   for (int k = 0; k < 3; k++) out[k] = lit[k] * u.material[k];
   out[3] = vertex_color[3];
   return true;
+}
+
+// --- Indirect BP packed decode + attenuation/specular (m18) ---
+// Layouts from public docs (concepts, no code copied): BP 0x06-0x0E
+// three 2x3 indirect matrices, each column one register: 11-bit
+// signed entries /1024 (row0 bits 0-10, row1 bits 11-21), scale
+// exponent 6 bits split 2 per column (bits 22-23), value-17
+// (libogc GX_SetIndTexMatrix encoding, mkwiiki BP page). TEV
+// indirect BP 0x10+stage fields per libogc GX_SetTevIndirect:
+// indstage 0-1, format 2-3, bias 4-6, alpha_sel 7-8, matrix 9-12,
+// wrap_s 13-15, wrap_t 16-18, utc_lod 19, add_prev 20.
+struct IndirectMatrixBp { float m[2][3] = {}; int32_t scale_exp = 0; bool valid=false; };
+inline int32_t Sign11(uint32_t v){ v&=0x7ff; return v&0x400 ? (int32_t)v-0x800 : (int32_t)v; }
+inline IndirectMatrixBp DecodeIndirectMatrixBp(const uint32_t bp[256], unsigned which){
+  IndirectMatrixBp r; if(!bp||which>2) return r;
+  uint32_t scale=0;
+  for(unsigned col=0;col<3;col++){ uint32_t reg=bp[0x06+which*3+col];
+    r.m[0][col]=Sign11(reg)/1024.0f; r.m[1][col]=Sign11(reg>>11)/1024.0f;
+    scale |= ((reg>>22)&3u)<<(col*2); }
+  r.scale_exp=(int32_t)scale-17; r.valid=true; return r;
+}
+struct TevIndirectBp { uint32_t ind_stage=0,format=0,bias=0,alpha_sel=0,matrix=0,wrap_s=0,wrap_t=0; bool utc_lod=false,add_prev=false,valid=false; };
+inline TevIndirectBp DecodeTevIndirectBp(const uint32_t bp[256], unsigned stage){
+  TevIndirectBp r; if(!bp||stage>15) return r; uint32_t v=bp[0x10+stage];
+  r.ind_stage=v&3; r.format=(v>>2)&3; r.bias=(v>>4)&7; r.alpha_sel=(v>>7)&3;
+  r.matrix=(v>>9)&0xf; r.wrap_s=(v>>13)&7; r.wrap_t=(v>>16)&7;
+  r.utc_lod=(v>>19)&1; r.add_prev=(v>>20)&1; r.valid=true; return r;
+}
+// RAS1_IREF 0x27: 4 indirect stages x 6 bits (texcoord low 3,
+// texmap high 3). RAS1_SS 0x25/0x26: per stage scale_s 4 bits,
+// scale_t 4 bits, value = power-of-two exponent (GX_ITS_*).
+struct IndirectRefBp { uint32_t texcoord=0,texmap=0; float scale_s=1,scale_t=1; bool valid=false; };
+inline IndirectRefBp DecodeIndirectRefBp(const uint32_t bp[256], unsigned ind){
+  IndirectRefBp r; if(!bp||ind>3) return r;
+  uint32_t ref=(bp[0x27]>>(ind*6))&0x3f; r.texcoord=ref&7; r.texmap=(ref>>3)&7;
+  uint32_t ss=bp[0x25+(ind/2)]>>((ind%2)*8);
+  r.scale_s=std::ldexp(1.0f,(int)(ss&0xf)); r.scale_t=std::ldexp(1.0f,(int)((ss>>4)&0xf));
+  r.valid=true; return r;
+}
+// Format truncation: GX_ITF_8/5/4/3 keep top 8/5/4/3 bits of the
+// 8-bit offset component. Applied before bias/matrix in shader.
+inline float TruncateIndirect(float c, uint32_t format){
+  if(format>3||!std::isfinite(c)) return c;
+  int bits = format==0?8:format==1?5:format==2?4:3;
+  float steps=(float)(1<<bits);
+  float q=std::floor(std::clamp(c,0.0f,0.99999f)*steps)/steps;
+  return q;
+}
+// Build a ready IndirectStage from BP state for one TEV stage.
+// matrix field 0=off,1-3 = matrix0-2 (5-7/9-11 are S/T variants in
+// SDK numbering; counted unsupported here via valid=false).
+inline bool IndirectStageFromBp(const uint32_t bp[256], unsigned tev_stage, IndirectStage& out){
+  auto ti=DecodeTevIndirectBp(bp,tev_stage); if(!ti.valid) return false;
+  auto ref=DecodeIndirectRefBp(bp,ti.ind_stage); if(!ref.valid) return false;
+  out=IndirectStage{}; out.texmap=ref.texmap; out.texcoord=ref.texcoord;
+  out.scale_s=ref.scale_s; out.scale_t=ref.scale_t; out.bias_mask=ti.bias&3;
+  if(ti.matrix==0){ out.has_matrix=false; return true; }
+  if(ti.matrix>3) return false;
+  auto mx=DecodeIndirectMatrixBp(bp,ti.matrix-1); if(!mx.valid) return false;
+  out.has_matrix=true; out.scale_exp=mx.scale_exp;
+  for(int r=0;r<2;r++) for(int c=0;c<3;c++) out.matrix[r][c]=mx.m[r][c];
+  return true;
+}
+// Lighting attenuation + specular host reference. GX attenuation:
+// cos_att = max(a0 + a1*cos + a2*cos^2,0) style triples and
+// distance_att = d0 + d1*dist + d2*dist^2 (XF light words, Gabe
+// gx_metal decode); specular = pow(max(dot(n,half),0),shininess).
+// Zero triples mean no attenuation (factor 1), matching m11 count.
+struct LightingExStats{ uint64_t attenuated=0,specular=0,rejected=0; };
+inline bool EvaluateLightingEx(const gx_lighting_config& c,
+    const float normal[3], const float frag_pos[3], const float view_dir[3],
+    float shininess, const float vertex_color[4], float out[4], LightingExStats& st){
+  if(!normal||!frag_pos||!view_dir||!vertex_color||!out||!(shininess>=0&&shininess<=1024)){st.rejected++;return false;}
+  auto norm=[&](const float v[3],float o[3]){ float l=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+    if(!(l>0)||!std::isfinite(l)) return false; for(int k=0;k<3;k++)o[k]=v[k]/l; return true; };
+  float n[3],vd[3]; if(!norm(normal,n)||!norm(view_dir,vd)){st.rejected++;return false;}
+  if(!c.enabled){ std::memcpy(out,vertex_color,16); return true; }
+  float lit[3]={c.ambient[0],c.ambient[1],c.ambient[2]};
+  for(int i=0;i<8;i++){ if(!(c.light_mask&(1u<<i))) continue;
+    const auto& L=c.lights[i];
+    float to[3]={L.position[0]-frag_pos[0],L.position[1]-frag_pos[1],L.position[2]-frag_pos[2]};
+    float dist=std::sqrt(to[0]*to[0]+to[1]*to[1]+to[2]*to[2]);
+    float dir[3]; bool directional=false;
+    float dl=std::sqrt(L.direction[0]*L.direction[0]+L.direction[1]*L.direction[1]+L.direction[2]*L.direction[2]);
+    if(dl>0){ directional=true; for(int k=0;k<3;k++)dir[k]=L.direction[k]/dl; }
+    else if(dist>0){ for(int k=0;k<3;k++)dir[k]=to[k]/dist; }
+    else continue;
+    float ndotl=std::clamp(n[0]*dir[0]+n[1]*dir[1]+n[2]*dir[2],0.0f,1.0f);
+    if(c.diffuse_function==0) ndotl=1.0f;
+    float att=1.0f;
+    bool has_cos=L.cos_attenuation[0]||L.cos_attenuation[1]||L.cos_attenuation[2];
+    bool has_dist=L.distance_attenuation[0]||L.distance_attenuation[1]||L.distance_attenuation[2];
+    if(has_cos){ float ca=L.cos_attenuation[0]+L.cos_attenuation[1]*ndotl+L.cos_attenuation[2]*ndotl*ndotl;
+      att*=std::max(ca,0.0f); st.attenuated++; }
+    if(has_dist&&!directional){ float da=L.distance_attenuation[0]+L.distance_attenuation[1]*dist+L.distance_attenuation[2]*dist*dist;
+      if(!(da>0)){st.rejected++;return false;} att/=da; st.attenuated++; }
+    float spec=0;
+    if(shininess>0){ float h[3]={dir[0]+vd[0],dir[1]+vd[1],dir[2]+vd[2]}; float hn[3];
+      if(norm(h,hn)){ float ndh=std::clamp(n[0]*hn[0]+n[1]*hn[1]+n[2]*hn[2],0.0f,1.0f);
+        spec=std::pow(ndh,shininess); st.specular++; } }
+    for(int k=0;k<3;k++) lit[k]+=L.color[k]*att*(ndotl+spec);
+  }
+  for(int k=0;k<3;k++) out[k]=lit[k]*c.material[k];
+  out[3]=vertex_color[3]; return true;
 }
 }  // namespace bkr
