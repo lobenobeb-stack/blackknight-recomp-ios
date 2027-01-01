@@ -21,7 +21,8 @@ enum class BootStage {
   kManifestInvalid,   // wrong region / unsafe path / no main.dol
   kBadEntry,          // entry PC outside MEM1 or unaligned
   kNoGeneratedCode,   // placeholder dispatch: cannot boot guest code
-  kReadyToBoot,       // manifest + entry + generated code present
+  kDolLoadFailed,     // main.dol missing/malformed/entry mismatch (m33)
+  kReadyToBoot,       // manifest + entry + generated code + DOL loaded
 };
 
 // MEM1 cached window where main.dol text lives (WiiBrew memory map).

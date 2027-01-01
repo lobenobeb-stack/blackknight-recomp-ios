@@ -15,6 +15,7 @@
 + (void)configurePlayWithScale:(NSInteger)scale native60:(BOOL)native60;
 + (NSString *)attachLayer:(id)layer;
 + (NSString *)playStatusSummary;
++ (NSString *)playDetailSummary;
 + (BOOL)tickPlayFrame;
 + (void)stopPlay;
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y

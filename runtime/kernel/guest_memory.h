@@ -44,6 +44,11 @@ class GuestMemory {
   GuestMemory(const GuestMemory&) = delete;
   GuestMemory& operator=(const GuestMemory&) = delete;
   size_t size() const { return kArenaSize; }
+  bool ok() const { return arena_ != nullptr; }
+  // Arena base handed to generated functions as `base` (m33: the
+  // session sets this via SetGuestBase before entry dispatch; shim
+  // ld/st translate guest EAs through CanonAddr into this arena).
+  uint8_t* arena_data() { return arena_; }
   uint8_t* raw(uint32_t ea) {
     uint32_t off = CanonAddr(ea);
     return off == UINT32_MAX || !arena_ ? nullptr : arena_ + off;

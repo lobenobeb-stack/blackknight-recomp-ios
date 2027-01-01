@@ -19,6 +19,9 @@
 #include "../gx/efb_xfb_metal.h"
 #include "../ios/save_container.h"
 #include "boot_hle.h"
+#include "dol_loader.h"
+#include "../cpu/ppc_context_bridge.h"
+#include <memory>
 #include "vi_pacing.h"
 namespace bkr {
 struct SessionConfig {
@@ -31,6 +34,10 @@ struct SessionStats {
   uint64_t audio_frames_48k = 0, fifo_bytes = 0, input_polls = 0;
   uint64_t fifo_draws = 0, fifo_vertices = 0, fifo_dropped = 0;
   uint32_t last_uncovered_pc = 0;
+  // m33 real-boot diagnostics (counts only).
+  uint32_t dol_text_sections = 0, dol_data_sections = 0;
+  uint64_t dol_bytes_loaded = 0, dol_bss_bytes = 0;
+  uint32_t entry_pc = 0;
 };
 class RuntimeSession {
  public:
@@ -41,7 +48,8 @@ class RuntimeSession {
   BootStage Start(const InjectionManifest& data,
                   const GeneratedManifest& gen,
                   const GeneratedModule& mod, DispatchTable& table,
-                  void* metal_layer = nullptr) {
+                  void* metal_layer = nullptr,
+                  const uint8_t* dol = nullptr, size_t dol_size = 0) {
     if (ValidatePlatformServices(platform_) != kPlatformOk)
       return BootStage::kManifestInvalid;
     if (EvaluateBootEx(data, gen, table.size()) != BootStage::kReadyToBoot)
@@ -58,7 +66,28 @@ class RuntimeSession {
     RendererConfig rc; rc.internal_scale = cfg_.internal_scale;
     if (!platform_.video->Init(metal_layer, rc)) return BootStage::kManifestInvalid;
     if (!platform_.audio->Init(48000)) return BootStage::kManifestInvalid;
+    // m33 real boot: load main.dol into guest arena, verify entry,
+    // hand arena base to generated functions, init guest stack.
+    memory_.reset(new GuestMemory());
+    if (!memory_->ok()) return BootStage::kDolLoadFailed;
+    if (dol && dol_size) {
+      DolLoadStats ds;
+      dol_error_ = LoadDol(*memory_, dol, dol_size, ds);
+      if (dol_error_ != DolError::kOk) return BootStage::kDolLoadFailed;
+      if (ds.entry_pc != mod.entry_pc) {
+        dol_error_ = DolError::kBadEntry;
+        return BootStage::kDolLoadFailed;
+      }
+      stats_.dol_text_sections = ds.text_sections;
+      stats_.dol_data_sections = ds.data_sections;
+      stats_.dol_bytes_loaded = ds.bytes_loaded;
+      stats_.dol_bss_bytes = ds.bss_bytes;
+    }
+    SetGuestBase(memory_->arena_data());
     table_ = &table; ctx_ = CpuContext{}; ctx_.pc = mod.entry_pc;
+    stats_.entry_pc = mod.entry_pc;
+    ctx_.gpr[1] = 0x817FFF00u;  // MEM1 top stack (16B aligned-ish)
+    ctx_.lr = 0;
     ctx_.running = true; started_ = true;
     wpad_callbacks_.QueueConnect(); wpad_callbacks_.QueueExtension();
     return BootStage::kReadyToBoot;
@@ -68,6 +97,9 @@ class RuntimeSession {
   SaveContainer& saves() { return saves_; }
   const SessionStats& stats() const { return stats_; }
   const CpuContext& ctx() const { return ctx_; }
+  GuestMemory* memory() { return memory_.get(); }
+  DolError dol_error() const { return dol_error_; }
+  bool dol_loaded() const { return stats_.dol_bytes_loaded > 0; }
   WpadStatus last_wpad() const { return last_wpad_; }
   // m26 GX present path: guest FIFO bytes -> Gabe gx_fifo/gx_metal
   // decode+transform -> vertex_loader DrawQueue -> video backend
@@ -130,6 +162,8 @@ class RuntimeSession {
     if (!started_) return;
     platform_.audio->Shutdown(); platform_.video->Shutdown();
     gx_fifo_state_free(&fifo_state_);
+    SetGuestBase(nullptr);
+    memory_.reset();
     started_ = false; ctx_.running = false;
   }
  private:
@@ -139,6 +173,8 @@ class RuntimeSession {
   WpadCallbacks wpad_callbacks_; WpadStatus last_wpad_;
   SessionStats stats_; size_t audio_acc_ = 0; bool started_ = false;
   gx_fifo_state fifo_state_{};
+  std::unique_ptr<GuestMemory> memory_;
+  DolError dol_error_ = DolError::kOk;
   SaveContainer saves_{""};
   std::vector<gx_vertex> scratch_;
   std::vector<gx_metal_vertex> transformed_;

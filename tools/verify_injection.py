@@ -66,6 +66,15 @@ def main():
                     if not diag["artwork"]:
                         diag["warnings"].append(
                             "no Artwork/background.* (gradient fallback)")
+                    diag["artwork_icon"] = (
+                        prefix + "Artwork/icon.png" in names)
+                    diag["icon_files"] = [
+                        n[len(prefix):] for n in names
+                        if n.startswith(prefix + "AppIcon")
+                        and n.endswith(".png")]
+                    if not diag["icon_files"]:
+                        err("no AppIcon*.png in bundle "
+                            "(white home-screen icon)")
                     man = None
                     if prefix + "PrivateManifest.json" not in names:
                         err("PrivateManifest.json missing "
@@ -132,6 +141,16 @@ def main():
                                 z.read(prefix + "Info.plist"))
                             diag["bundle_id"] = plist.get(
                                 "CFBundleIdentifier")
+                            icons = (plist.get("CFBundleIcons", {})
+                                     .get("CFBundlePrimaryIcon", {}))
+                            diag["plist_icon_files"] = icons.get(
+                                "CFBundleIconFiles", [])
+                            diag["plist_icon_name"] = icons.get(
+                                "CFBundleIconName")
+                            if not diag["plist_icon_files"] and \
+                                    not diag["plist_icon_name"]:
+                                err("Info.plist has no CFBundleIcons "
+                                    "(white home-screen icon)")
                             exe = plist.get("CFBundleExecutable")
                         except Exception:
                             err("Info.plist does not parse")

@@ -1,11 +1,41 @@
-# Status — 2026-12-31 (milestones 30-31: upstream hooks/shims + private-build/SideStore flow; adapter verified 28819 source=mapping, m29 pushed 63918c0; no ISO importer)
+# Status — 2026-12-31 (milestones 32-33: medieval launcher/icon fix + real DOL boot load; Gabe approved preview, real not demo; no ISO importer)
 
-Honest status: **NOT playable. No first-level proof. No iPhone proof.**
-Launcher + runtime skeleton; Play now attempts a real RuntimeSession
-start and reports the honest boot stage on screen (placeholder build
-refuses guest execution). Final playable IPA gates are listed below.
+Honest status: **NOT playable yet. No first-level proof. iPhone
+launcher/icon/background reported broken by Gabe on m31 build; m32
+fixes wiring, device re-test pending. Placeholder/public build
+still refuses guest execution -- final playable IPA needs private
+Mac build linking his generated code+adapter, injection, SideStore
+boot to title/menu/first level.**
 
 ## Done
+- Milestones 32-33 (integrated into existing project, Gabe WiiNative
+  modules/launcher preserved; no game/generated/artwork data here):
+  m32 medieval crimson/gold launcher finalized per approved preview:
+  geometry-sized cached injected Artwork/background.jpg|png (no
+  overflow), Artwork/icon.png in header + Wii-channel gold disc Play
+  tile (standalone native wording, no emulator/ISO importer),
+  default medieval AppIcon catalog + loose AppIcon PNGs +
+  CFBundleIcons + crimson LaunchColor (white-icon fix),
+  inject_private swaps Gabe icon.png into AppIcon files + patches
+  plist, verify_injection refuses white-icon IPAs, Play boot-blocked
+  medieval panel with exact stage + next-step detail (counts only).
+  m33 real boot advance: runtime/kernel/dol_loader.h parses injected
+  main.dol (7 text+11 data sections, BSS, entry, BE), validates all
+  sections before writing, loads into masked guest arena, zeroes
+  BSS; RuntimeSession owns GuestMemory, loads DOL, verifies header
+  entry == manifest/module entry, SetGuestBase(arena) for generated
+  ctx+base functions, guest stack r1=0x817FFF00, entry dispatch via
+  existing HLE-then-generated StepGuest, GX FIFO->Metal queue,
+  AX->AI DMA->48k audio, merged touch/controller WPAD, save
+  container; BootStage::kDolLoadFailed + DolErrorName diagnostics;
+  bridge reads GameData/main.dol bytes, passes to session, detail
+  shows DOL sections/bytes/BSS then per-frame frames/steps/FIFO
+  draws/audio/presents/uncovered counts. Synthetic DOL test proves
+  load+alias+BSS+entry dispatch reading loaded data via guest base;
+  malformed/entry-mismatch refusals. Tests: fresh Release ctest
+  33/33 (incl. test_milestone33, test_tools icon fixture fixed,
+  static_check m33). Swift/Metal/ObjC++ macOS compile CI-gated;
+  private generated compile + iPhone boot unproven. NOT playable.
 - Milestones 30-31 (final private-build flow; Gabe adapter run
   verified functions=28819 source=mapping unrecognised=0, m29
   pushed 63918c0; still NOT playable, no game/generated data here):

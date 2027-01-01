@@ -13,6 +13,8 @@
 #include "kernel/generated_manifest.h"
 #include "cpu/generated_link.h"
 #include "kernel/runtime_session.h"
+#include "kernel/dol_loader.h"
+#include <vector>
 #include "cpu/ppc_context_bridge.h"
 #include "gx/metal_renderer.h"
 #include "audio/audio_out_ios.h"
@@ -25,7 +27,7 @@
 
 + (NSString *)statusSummary {
   return [NSString stringWithFormat:
-      @"BlackKnightRecomp iOS spike (milestone 31). Region %s. "
+      @"BlackKnightRecomp iOS spike (milestone 33). Region %s. "
        "Generated functions linked: %zu (0 = placeholder, no game code). "
        "Not playable yet.",
       bkr::kGameId, bkr::GeneratedDispatch().size()];
@@ -144,7 +146,7 @@
       bkr::GeneratedError::kPlaceholder) return NO;
   // Generated-module link + platform/session seams (m22-m24).
   const bkr::GeneratedModule& ph = bkr::GeneratedModuleInfo();
-  if (!ph.placeholder || ph.function_count != 0) return NO;
+  if (ph.placeholder != (ph.function_count == 0)) return NO;
   bkr::CountingVideoBackend video; bkr::CountingAudioOut audio;
   bkr::ScriptedInput input;
   bkr::PlatformServices plat; plat.video=&video; plat.audio=&audio;
@@ -166,6 +168,26 @@
   merged.SetTouch(ti);
   bkr::PadState mp = merged.Poll();
   if (!(mp.buttons & bkr::kBtnA) || mp.stick_x <= 0) return NO;
+  // DOL loader (m33): synthetic header+text section loads, bad refused.
+  {
+    std::vector<uint8_t> dol(0x100 + 16, 0);
+    auto put32 = [&](size_t off, uint32_t v) {
+      dol[off] = v >> 24; dol[off+1] = v >> 16;
+      dol[off+2] = v >> 8; dol[off+3] = v;
+    };
+    put32(0x00, 0x100); put32(0x48, 0x80003000); put32(0x90, 16);
+    put32(0xD8, 0x80004000); put32(0xDC, 0x100); put32(0xE0, 0x80003000);
+    dol[0x100] = 0x4E; dol[0x101] = 0x80; dol[0x102] = 0x00; dol[0x103] = 0x20;
+    bkr::GuestMemory dm; bkr::DolLoadStats ds;
+    if (bkr::LoadDol(dm, dol.data(), dol.size(), ds) != bkr::DolError::kOk)
+      return NO;
+    uint32_t insn = 0;
+    if (!dm.ld32(0x80003000, insn) || insn != 0x4E800020u) return NO;
+    if (ds.entry_pc != 0x80003000 || ds.text_sections != 1) return NO;
+    put32(0x90, 0xFFFFF);
+    if (bkr::LoadDol(dm, dol.data(), dol.size(), ds) ==
+        bkr::DolError::kOk) return NO;
+  }
   if (!bkr::IsSafeSaveName("save.bin") || bkr::IsSafeSaveName("../x"))
     return NO;
   return YES;
@@ -183,6 +205,7 @@ struct PlayState {
   BOOL native60 = NO;
   BOOL running = NO;
   NSString* stage = @"not started";
+  NSString* detail = @"";
 };
 PlayState& Play() { static PlayState p; return p; }
 NSString* StageName(bkr::BootStage s) {
@@ -192,6 +215,7 @@ NSString* StageName(bkr::BootStage s) {
     case bkr::BootStage::kBadEntry: return @"bad entry PC";
     case bkr::BootStage::kNoGeneratedCode:
       return @"no generated code linked (placeholder build)";
+    case bkr::BootStage::kDolLoadFailed: return @"main.dol load failed";
     case bkr::BootStage::kReadyToBoot: return @"guest running";
   }
   return @"unknown stage";
@@ -250,17 +274,75 @@ NSString* StageName(bkr::BootStage s) {
   cfg.internal_scale = (uint32_t)p.scale;
   cfg.native60 = p.native60;
   p.session.reset(new bkr::RuntimeSession(plat, cfg));
+  // m33: real DOL bytes from injected GameData (never imported).
+  NSData* dol = [NSData dataWithContentsOfFile:
+      [gd stringByAppendingPathComponent:@"main.dol"]];
   bkr::BootStage stage = p.session->Start(
-      data, gen, mod, p.table, (__bridge void*)layer);
+      data, gen, mod, p.table, (__bridge void*)layer,
+      (const uint8_t*)dol.bytes, dol.length);
   p.running = stage == bkr::BootStage::kReadyToBoot;
   p.stage = StageName(stage);
+  // Honest next-step detail (m32): counts only, never file contents.
+  if (stage == bkr::BootStage::kNoGeneratedCode) {
+    p.detail = [NSString stringWithFormat:
+        @"Game data inside: %zu files. Manifest functions: %llu. "
+         "Linked generated functions: %zu (placeholder build). "
+         "Next: private Mac build linking your generated code + "
+         "adapter, then inject GameData/artwork and SideStore again. "
+         "Standalone native port -- no emulator, no ISO importer.",
+        data.files.size(), (unsigned long long)gen.function_count,
+        p.table.size()];
+  } else if (stage == bkr::BootStage::kNoPrivateData) {
+    p.detail = @"Inject GameData + Artwork + manifest into the IPA "
+                "on Windows (tools/inject_private.py), then "
+                "SideStore the private IPA.";
+  } else if (stage == bkr::BootStage::kManifestInvalid) {
+    p.detail = [NSString stringWithFormat:
+        @"PrivateManifest.json failed validation (game %@, "
+         "functions %llu, placeholder %@). Regenerate the manifest "
+         "and re-inject.", gen.game_id.empty() ? @"?"
+             : [NSString stringWithUTF8String:gen.game_id.c_str()],
+        (unsigned long long)gen.function_count,
+        gen.placeholder ? @"yes" : @"no"];
+  } else if (stage == bkr::BootStage::kBadEntry) {
+    p.detail = [NSString stringWithFormat:
+        @"Entry PC 0x%08x is implausible. Regenerate the manifest "
+         "from your main.dol and re-inject.", gen.entry_pc];
+  } else if (stage == bkr::BootStage::kDolLoadFailed) {
+    p.detail = [NSString stringWithFormat:
+        @"%s. GameData files: %zu. Re-inject GameData/main.dol + "
+         "manifest from the same disc, then SideStore again.",
+        bkr::DolErrorName(p.session->dol_error()), data.files.size()];
+  } else if (p.running) {
+    const auto& st = p.session->stats();
+    p.detail = [NSString stringWithFormat:
+        @"Guest running: entry 0x%08x, %zu generated functions, "
+         "DOL %u text + %u data sections, %llu bytes loaded, "
+         "BSS %llu bytes.",
+        st.entry_pc, p.table.size(), st.dol_text_sections,
+        st.dol_data_sections, (unsigned long long)st.dol_bytes_loaded,
+        (unsigned long long)st.dol_bss_bytes];
+  } else {
+    p.detail = @"";
+  }
   return p.stage;
 }
 + (NSString *)playStatusSummary { return Play().stage; }
++ (NSString *)playDetailSummary { return Play().detail; }
 + (BOOL)tickPlayFrame {
   PlayState& p = Play();
   if (!p.running || !p.session) return NO;
   BOOL covered = p.session->RunFrame() ? YES : NO;
+  const auto& st = p.session->stats();
+  p.detail = [NSString stringWithFormat:
+      @"frames %llu, guest steps %llu, FIFO draws %llu, "
+       "audio frames %llu, presents %llu, uncovered %llu.",
+      (unsigned long long)st.frames,
+      (unsigned long long)st.guest_steps,
+      (unsigned long long)st.fifo_draws,
+      (unsigned long long)st.audio_frames_48k,
+      (unsigned long long)st.presents,
+      (unsigned long long)st.uncovered_pcs];
   if (!covered) {
     p.stage = [NSString stringWithFormat:
         @"guest stopped at uncovered PC 0x%08x",
@@ -272,7 +354,7 @@ NSString* StageName(bkr::BootStage s) {
   PlayState& p = Play();
   if (p.session) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
-  p.running = NO; p.stage = @"not started";
+  p.running = NO; p.stage = @"not started"; p.detail = @"";
 }
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
             swing:(BOOL)swing guard:(BOOL)guard

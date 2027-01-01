@@ -41,8 +41,22 @@ struct MetalSpikeView: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
         func draw(in view: MTKView) {
             // Guest session presents through the Metal renderer when
-            // running; spike triangle only proves the layer otherwise.
+            // running. When boot is blocked, clear crimson only --
+            // the medieval boot-stage panel explains why (m32); no
+            // fake triangle pretending to be gameplay.
             if BKRBridge.tickPlayFrame() { return }
+            if BKRBridge.playStatusSummary() != "guest running" {
+                guard let device = view.device,
+                      let drawable = view.currentDrawable,
+                      let pass = view.currentRenderPassDescriptor,
+                      let cb = commandQueue(device)
+                          .makeCommandBuffer(),
+                      let enc = cb.makeRenderCommandEncoder(
+                          descriptor: pass)
+                else { return }
+                enc.endEncoding(); cb.present(drawable); cb.commit()
+                return
+            }
             guard let device = view.device, let drawable = view.currentDrawable,
                   let pass = view.currentRenderPassDescriptor,
                   let cb = commandQueue(device).makeCommandBuffer(),

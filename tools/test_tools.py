@@ -277,6 +277,7 @@ with tempfile.TemporaryDirectory() as td:
     (priv / "Artwork").mkdir()
     dol = b"SYNTHETIC-DOL"; (priv / "GameData/main.dol").write_bytes(dol)
     (priv / "Artwork/background.jpg").write_bytes(b"jpg")
+    (priv / "Artwork/icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
     man = {"game_id": "RENE8P", "entry_pc": 0x80006124,
            "function_count": 28819, "placeholder": False,
            "dol_sha256": hashlib.sha256(dol).hexdigest(),
@@ -295,6 +296,7 @@ with tempfile.TemporaryDirectory() as td:
     diag = json.loads(r.stdout)
     assert diag["ok"] and diag["function_count"] == 28819
     assert diag["gamedata_files"] == 1 and diag["artwork"] is True
+    assert diag["artwork_icon"] is True and diag["icon_files"]
     assert "SYNTHETIC" not in r.stdout
     # Clean (uninjected) IPA and wrong expected count refuse.
     r = subprocess.run(cmd[:3] + [str(ipa)] + cmd[4:],

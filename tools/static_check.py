@@ -67,7 +67,37 @@ chk("upstream_shim" in yml and "upstream_hooks.cpp" in yml,
 for ci in (".github/workflows/ios.yml", "codemagic.yaml"):
     chk("private_build_mac" not in (root / ci).read_text(),
         f"{ci}: private build must never run in public CI")
+
+
+# m32: icon/launcher/boot-panel regression guards (Gabe iPhone report:
+# white icon, medieval launcher/background missing, silent Play fail).
+chk((root / "ios/BlackKnightRecompIOS/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png").exists(),
+    "default medieval AppIcon1024 missing")
+for icon in ("AppIcon60x60@2x.png", "AppIcon60x60@3x.png"):
+    chk((root / "ios/BlackKnightRecompIOS" / icon).exists(),
+        f"loose {icon} missing")
+chk("ASSETCATALOG_COMPILER_APPICON_NAME" in yml,
+    "project.yml app icon catalog not wired")
+chk(bool(plist.get("CFBundleIcons")), "Info.plist CFBundleIcons missing (white icon)")
+chk(plist.get("UILaunchScreen", {}).get("UIColorName") == "LaunchColor",
+    "Info.plist launch screen must be crimson LaunchColor, not white")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+for needle in ("loadInjectedArt", "Artwork/background.jpg",
+               "Artwork/icon.png", "playDisc", "Standalone native",
+               "bootBlocked", "playDetailSummary"):
+    chk(needle in launcher, f"LauncherView missing {needle}")
+chk("fileImporter" not in launcher and "documentPicker" not in launcher,
+    "launcher must never import ISO/files")
+inject = (root / "tools/inject_private.py").read_text()
+chk("Artwork" in inject and "icon.png" in inject and "CFBundleIconFiles" in inject,
+    "inject_private must swap in Gabe icon + patch plist")
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
-print("static_check ok")
-
+# m33: DOL loader + session guest-base wiring, bridge passes real bytes.
+chk((root / "runtime/kernel/dol_loader.h").exists(), "dol_loader.h missing")
+sess = (root / "runtime/kernel/runtime_session.h").read_text()
+for needle in ("LoadDol", "SetGuestBase", "kDolLoadFailed"):
+    chk(needle in sess, f"runtime_session missing {needle}")
+chk("main.dol" in bridge_mm and "DolErrorName" in bridge_mm,
+    "bridge must pass injected main.dol bytes to session")
+print("static_check ok (m33)")
