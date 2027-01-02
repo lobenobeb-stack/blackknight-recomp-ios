@@ -199,6 +199,7 @@ class RuntimeSession {
       return r;
     };
     hollywood_.on_irq = [](bool pending) { SetIrqPending(pending); };
+    SetIrqLevelProvider([this]() { return hollywood_.irq_pending(); });
     hollywood_.on_guest_read = [this](uint32_t a, uint8_t* d, size_t n) {
       return memory_ && memory_->read_bytes(a, d, n);
     };
@@ -425,7 +426,7 @@ class RuntimeSession {
     fifo_state_.guest_user = nullptr;
     gx_fifo_state_free(&fifo_state_);
     uploaded_textures_.clear();
-    SetPadProvider(nullptr); SetMmioBus(nullptr);
+    SetPadProvider(nullptr); SetMmioBus(nullptr); SetIrqLevelProvider(nullptr);
     ResetHookSessionState();
     if (disc_open_) { wn_disc_fs_free(&disc_); disc_open_ = false; }
     SetGuestBase(nullptr);
@@ -483,6 +484,10 @@ class RuntimeSession {
     return FsProbeSaveDir(saves_.EnsureDir(), names, max_names, out,
                           cap, written);
   }
+  uint32_t pi_cause() const { return hollywood_.pi_cause(); }
+  uint32_t pi_mask() const { return hollywood_.pi_mask(); }
+  uint32_t hw_irq_flag() const { return hollywood_.hw_irq_flag(); }
+  uint32_t hw_irq_mask() const { return hollywood_.hw_irq_mask(); }
   const HollywoodStats& hollywood_stats() const {
     return hollywood_.stats;
   }

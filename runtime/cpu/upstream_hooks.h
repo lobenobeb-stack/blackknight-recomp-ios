@@ -26,6 +26,7 @@ struct HookDiagnostics {
   uint64_t mmio_reads = 0, mmio_writes = 0, mmio_faults = 0;
   uint32_t last_mmio_fault = 0;
   uint64_t irq_checks = 0, irq_delivered = 0;
+  uint32_t last_msr = 0;  // m73 EE evidence at last IRQ check
   uint64_t spr_reads = 0, spr_writes = 0, spr_unhandled = 0;
   uint32_t last_unhandled_spr = 0;
   uint64_t traps = 0, illegal = 0, sc_calls = 0, rfi_calls = 0;
@@ -76,6 +77,9 @@ size_t PumpWpadCallbacks(PPCContext& ctx, uint8_t* base);
 size_t FireSamplingCallback(PPCContext& ctx, uint8_t* base);
 // PI cause&mask level from Hollywood -> g_ppcIrqPending.
 void SetIrqPending(bool pending);
+// m73 level re-pend: after a handler returns, pending is
+// recomputed from device levels (PI/HW), not cleared forever.
+void SetIrqLevelProvider(std::function<bool()> provider);
 // Guest self-clocking retrace: while enabled, ppc_check_irq (hit at
 // guest loop backedges) advances the retrace count + fires on_tick
 // at 60Hz wall time, so a guest blocked inside one generated call

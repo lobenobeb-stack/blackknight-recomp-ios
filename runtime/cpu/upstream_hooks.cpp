@@ -164,6 +164,8 @@ size_t FireSamplingCallback(PPCContext& ctx, uint8_t* base) {
   return 1;
 }
 void SetIrqPending(bool pending) { g_ppcIrqPending = pending ? 1 : 0; }
+static std::function<bool()> g_irq_level;
+void SetIrqLevelProvider(std::function<bool()> p) { g_irq_level = std::move(p); }
 void SetGuestClock(bool enabled, std::function<void()> on_tick) {
   g_clock_enabled = enabled;
   g_clock_tick = std::move(on_tick);
@@ -290,6 +292,7 @@ void TickGuestClock(PPCContext* ctx, uint8_t* base) {
 extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
   CheckGuestStop();  // m70: loop backedges are stop points
   g_diag.irq_checks++;
+  g_diag.last_msr = ctx.msr;
   bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
   // m65: PPC_CHECK_IRQ is now unconditional at loop backedges;
   // throttle the wall-clock check so tight loops stay cheap.
@@ -323,6 +326,11 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
   ctx.lr = saved_lr;
   ctx.msr = saved_msr;
   g_diag.irq_delivered++;
+  // m73 level-triggered re-pend: if the device line is still
+  // asserted (handler acked PI but not HW flag, or vice versa)
+  // the external interrupt must re-fire, not vanish. Clearing
+  // pending unconditionally lost wakeups for sleeping threads.
+  if (bkr::g_irq_level && bkr::g_irq_level()) g_ppcIrqPending = 1;
 }
 // MMIO: width-aware bus seam (m37). 8/16-bit accesses go to the
 // bus as lanes; the old RMW form emitted 4 FIFO bytes for every
@@ -471,7 +479,7 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_rfi(PPCContext&
   ctx.msr = ctx.srr1;
   uint32_t t = ctx.srr0;
   if (t < 0x80000000u) t |= 0x80000000u;
-  if (t == ctx.lr) return;
+  if (t == ctx.lr) { if (g_ppcIrqPending) ppc_check_irq(ctx, base); return; }
   if (PPCFunc f = ppc_lookup(t)) { f(ctx, base); return; }
   g_diag.indirect_uncovered++;
   g_diag.last_uncovered_pc = t;
@@ -725,6 +733,7 @@ OVR(VIGetRetraceCount, 0x80554C58) {
   g_diag.ovr_calls++;
   bkr::TickGuestClock(&ctx, base);  // m65: polling retrace advances it
   ctx.r[3] = g_retrace;
+  if (g_ppcIrqPending) ppc_check_irq(ctx, base);  // m73 wake point
 }
 OVR(WPADInit, 0x803D3750) {
   (void)base; g_diag.ovr_calls++; g_wpad_init = true;

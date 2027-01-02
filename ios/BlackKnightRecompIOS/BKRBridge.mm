@@ -606,7 +606,9 @@ NSString* StageName(bkr::BootStage s) {
        "disc reads %llu \u00b7 IPC %llu (err %llu) \u00b7 "
        "MMIO r%llu/w%llu \u00b7 IRQ %llu \u00b7 retrace %u\n"
        "poll 0x%08x x%llu \u00b7 last r 0x%08x=0x%08x "
-       "\u00b7 last w 0x%08x=0x%08x",
+       "\u00b7 last w 0x%08x=0x%08x"
+       "\nPI cause 0x%x mask 0x%x \u00b7 HW flag 0x%x mask 0x%x "
+       "\u00b7 MSR 0x%x \u00b7 IRQchk %llu",
       (unsigned long long)st.entry_started,
       (unsigned long long)st.entry_returned,
       (unsigned long long)st.frames,
@@ -626,7 +628,10 @@ NSString* StageName(bkr::BootStage s) {
       p.session->hollywood_stats().last_read_addr,
       p.session->hollywood_stats().last_read_value,
       p.session->hollywood_stats().last_write_addr,
-      p.session->hollywood_stats().last_write_value];
+      p.session->hollywood_stats().last_write_value,
+      p.session->pi_cause(), p.session->pi_mask(),
+      p.session->hw_irq_flag(), p.session->hw_irq_mask(),
+      hd.last_msr, (unsigned long long)hd.irq_checks];
 }
 + (NSString *)shaderWarmupSummary {
   // m66: real counts from renderer Init warm-up (present/copy

@@ -186,3 +186,13 @@ KartPad (JIT-less Wii recomp on iPhone) + nsmbw-native/Qilin
 native port shape, game data inside the personal IPA, tap Play,
 no ISO importer, no emulator. Ours already matches; kept.
 Launcher/touch/pause/editor/FPS polished, no AI slop.
+
+## Milestone 73 IRQ wake pattern
+KartPad + nsmbw-native/Qilin (GPL-3.0, patterns only, no code
+copied): standalone native port, data inside personal IPA, tap
+Play, no ISO importer/emulator; interrupt delivery is
+level-triggered and wakes the sleeping guest thread. Own
+implementation: pending = PI cause&mask OR HW_PPCIRQFLAG&MASK,
+recomputed after handler return (level re-pend), delivery at
+loop backedges, mtmsr/OSEnableInterrupts, rfi, and retrace
+polls. iPhone m72 evidence: IPC serviced, HW flag set, IRQ 0.

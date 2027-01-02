@@ -100,7 +100,7 @@ struct Hollywood {
     vi_vtr_ = 0; vi_line_ = 0;
     pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
     ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0; ipc_pending_.clear();
-    hw_irq_flag_ = 0; hw_irq_mask_ = 0xFFFFFFFFu;
+    hw_irq_flag_ = 0; hw_irq_mask_ = 0;  // m73 HW reset: masked, guest enables bit30
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
     dsp_out_queue_.clear();
     dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
@@ -509,7 +509,20 @@ struct Hollywood {
   }
   uint32_t pi_cause() const { return pi_.cause(); }
   uint32_t pi_mask() const { return pi_.mask; }
-  bool irq_pending() const { return pi_.pending(); }
+  // m73: HW_PPCIRQFLAG&MASK is a real PPC external-interrupt
+  // source (bit30 IPC), not a passive register pair. iPhone m72:
+  // IPC serviced 1, PPCCTRL last r 0x38/w 0x31 (IY1|IY2 doorbell),
+  // retrace 3708, IRQ delivered 0 -- Y1 reply set HW flag bit30
+  // but UpdateIrq only consulted PI cause&mask, so if the guest
+  // had enabled the Hollywood mask before unmasking PI IPC the
+  // sleeping thread never woke. Level model (KartPad/Qilin
+  // pattern, GPL-3 patterns only, own code): pending is the OR
+  // of PI cause&mask and HW flag&mask, recomputed on every ack.
+  bool irq_pending() const {
+    return pi_.pending() || (hw_irq_flag_ & hw_irq_mask_) != 0;
+  }
+  uint32_t hw_irq_flag() const { return hw_irq_flag_; }
+  uint32_t hw_irq_mask() const { return hw_irq_mask_; }
 
  private:
   static bool IsIpc(uint32_t ea) {
@@ -628,7 +641,8 @@ struct Hollywood {
                         ((disr & 0x04u) && (disr & 0x02u)) ||
                         ((disr & 0x40u) && (disr & 0x20u)));
     pi_.SetLevel(kPiIpc, ((ipc_ctrl_ & 0x04u) && (ipc_ctrl_ & 0x10u)) ||
-                         ((ipc_ctrl_ & 0x02u) && (ipc_ctrl_ & 0x20u)));
+                         ((ipc_ctrl_ & 0x02u) && (ipc_ctrl_ & 0x20u)) ||
+                         (hw_irq_flag_ & hw_irq_mask_ & (1u << 30)));
     uint32_t aicr = Reg(0x006C00);
     pi_.SetLevel(kPiAi, (aicr & 0x8u) && (aicr & 0x4u));
     uint32_t dspcr = dspcr_;
@@ -655,7 +669,7 @@ struct Hollywood {
     pi_.SetLevel(kPiExi, exi);
     UpdateIrq();
   }
-  void UpdateIrq() { if (on_irq) on_irq(pi_.pending()); }
+  void UpdateIrq() { if (on_irq) on_irq(irq_pending()); }
   // m63 AX/DSP mail protocol (Dolphin DSPHLE AX patterns, GPL,
   // credited in docs/BOOT_SOURCES.md; no code copied): task mails
   // CDD10001 new ucode / CDD10002 reset / CDD10003 continue /
@@ -778,7 +792,7 @@ struct Hollywood {
   bool pe_token_status_ = false, pe_finish_status_ = false;
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
   std::deque<IpcPending> ipc_pending_;  // m71 delayed IOS reply
-  uint32_t hw_irq_flag_ = 0, hw_irq_mask_ = 0xFFFFFFFFu;  // m65
+  uint32_t hw_irq_flag_ = 0, hw_irq_mask_ = 0;  // m73 reset masked
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
   std::deque<uint32_t> dsp_out_queue_;
   uint16_t dsp_mail_hi_ = 0;

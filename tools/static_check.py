@@ -546,7 +546,8 @@ chk("{0xCD000000u, 0xCD800000u}" in hw, "m72 IPC alias bases missing")
 chk("0xCC000000u | b" in hw, "m72 legacy blocks must be CC only")
 chk("page == 0xCD000000u || page == 0xCD800000u" in hw,
     "m72 IsIpc must accept both Hollywood bases")
-print("static_check ok (m72)")
+chk("hw_irq_flag_ & hw_irq_mask_" in hw, "m73 HW IRQ must drive pending")
+print("static_check ok (m73)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
