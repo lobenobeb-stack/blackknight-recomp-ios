@@ -25,10 +25,10 @@ int main() {
   assert(bus.Read(0xCD000004u, v, 4) && (v & 0x04u));
   assert(hw.irq_pending() && irq);
   assert(bus.Read(0xCC003000u, v, 4) && (v & (1u << 14)));  // PI cause IPC
-  // Ack Y1/Y2 only: HW flag still asserted -> still pending
-  // (level re-pend, handler must ack HW flag too).
+  // m76: ack Y1/Y2 drains HW flag too (m75 storm: any single
+  // ack path must drop the IPC level).
   assert(bus.Write(0xCD000004u, 0x06u, 4));
-  assert(hw.irq_pending());
+  assert(!hw.irq_pending());
   // Ack HW flag: pending drops.
   assert(bus.Write(0xCD000030u, 1u << 30, 4));
   assert(!hw.irq_pending() && !irq);

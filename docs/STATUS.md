@@ -919,3 +919,5 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 
 - m68: DSP boot mail DCD10000 posts on unhalt (phone poll CC005004, last w DSPCR=0); mailbox hi peek/lo pop; boot text removed from game screen, diagnostics in pause About, FPS kept.
 - m69: touch layout editor -- drag/resize every control (stick/dpad/A jump/B guard/X swing/Y/Z/C/GUARD/+/-), selected-size + opacity sliders, reset, Done/Cancel, persisted AppStorage touchLayoutV1; edit from launcher Controls and pause Controls. FPS kept, no boot text.
+
+- m76: PI IPC ack drains Y1/Y2+HW flag (m75 IRQ storm 575M, poll CC003000=0x4000); HW/Y ack paths likewise; last IPC msg/result in pause About for err audit.

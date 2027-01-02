@@ -57,6 +57,7 @@ struct HollywoodStats {
   uint64_t di_transfers = 0, di_bytes = 0, di_errors = 0;
   uint64_t dsp_dma_blocks = 0, dsp_dma_bytes = 0;
   uint64_t ipc_requests = 0, ipc_errors = 0;
+  uint32_t last_ipc_msg = 0; int32_t last_ipc_result = 0;  // m76 err audit
   uint64_t pe_tokens = 0, pe_finishes = 0;
   uint64_t ar_dma_transfers = 0, ar_dma_bytes = 0, ar_dma_errors = 0;
   uint32_t last_di_cmd = 0;
@@ -314,6 +315,17 @@ struct Hollywood {
       if (merged & kPiPeToken) pe_token_status_ = false;
       if (merged & kPiPeFinish) pe_finish_status_ = false;
       if (merged & kPiCp) cp_idle_ = false;  // m46 ack drains idle
+      if (merged & kPiIpc) {
+        // m76: iPhone m75 IPC6, IRQ delivered 575M, guest poll
+        // PI_INTSR CC003000 x575M last r 0x4000. Handler acked
+        // PI cause W1C but RefreshLevels re-asserted kPiIpc from
+        // PPCCTRL Y1/Y2 + HW flag sources the PI ack never
+        // cleared -- IRQ storm, completion flag never observed
+        // clear. PI IPC ack drains its sources (Y1/Y2 + HW
+        // flag bit30); a later IOS reply re-sets them.
+        ipc_ctrl_ &= ~0x06u;
+        hw_irq_flag_ &= ~(1u << 30);
+      }
       pi_.Ack(merged);
       RefreshLevels();
     } else if (block == 0x003000 && off == 0x04) {
@@ -538,6 +550,7 @@ struct Hollywood {
       uint32_t msg = ipc_pending_.front().msg;
       ipc_pending_.pop_front();
       int32_t result = on_ipc ? on_ipc(msg) : -106;
+      stats.last_ipc_msg = msg; stats.last_ipc_result = result;
       if (result < 0) stats.ipc_errors++;
       ipc_arm_msg_ = msg;
       ipc_ctrl_ |= 0x04u;  // Y1 reply
@@ -577,7 +590,12 @@ struct Hollywood {
     }
   }
   void IpcWrite(uint32_t off, uint32_t v, uint32_t mask) {
-    if (off == 0x30) { hw_irq_flag_ &= ~(v & mask); RefreshLevels(); return; }
+    if (off == 0x30) {
+      // m76: HW flag ack also drains PPCCTRL Y1/Y2 so PI IPC
+      // level drops (handler may ack HW flag only).
+      if ((v & mask) & (1u << 30)) ipc_ctrl_ &= ~0x06u;
+      hw_irq_flag_ &= ~(v & mask); RefreshLevels(); return;
+    }
     if (off == 0x34) {
       hw_irq_mask_ = (hw_irq_mask_ & ~mask) | (v & mask);
       RefreshLevels(); return;
@@ -612,6 +630,10 @@ struct Hollywood {
     if (want & 0x02u) next &= ~0x02u;         // ack Y2
     if (want & 0x04u) next &= ~0x04u;         // ack Y1
     ipc_ctrl_ = next;
+    // m76: acking both Y1/Y2 drains HW flag bit30 too (handler
+    // may ack PPCCTRL only; HW source alone re-pended forever).
+    if ((want & 0x06u) && !(ipc_ctrl_ & 0x06u))
+      hw_irq_flag_ &= ~(1u << 30);
     if (ipc_ctrl_ & 0x1u) {  // X1: request to IOS
       ipc_ctrl_ &= ~0x1u;
       stats.ipc_requests++;

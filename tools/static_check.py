@@ -553,7 +553,9 @@ chk("SaveExceptionContext" in hooks,
     "m74 IRQ delivery must save OSContext like vector stub")
 chk("m75 Black Knight professional theme" in touch,
     "m75 themed touch buttons")
-print("static_check ok (m75)")
+chk("m76" in hw and "ipc_ctrl_ &= ~0x06u" in hw,
+    "m76 PI/HW/Y ack must drain IPC sources")
+print("static_check ok (m76)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
