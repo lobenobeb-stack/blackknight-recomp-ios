@@ -70,7 +70,7 @@ int main() {
   mmio_write32(0xCC008000, 0x00000000u);  // GX NOP word
   mmio_write32(0xCC002000, 0x12345678u);  // VI reg store
   assert(mmio_read32(0xCC002000) == 0x12345678u);
-  assert(mmio_read32(0xCC000000) == 0);   // CP status drained
+  assert(mmio_read32(0xCC000000) == 0x0Cu);   // CP status drained
   // DSP AI PCM: 32B block of BE s16 in guest RAM -> 48k audio out.
   std::vector<uint8_t> pcm(32, 0);
   for (int i = 0; i < 16; i++) pcm[i * 2] = 0x1F;  // ~8000

@@ -18,6 +18,8 @@
 #include "../kernel/guest_memory.h"
 #include "../platform/ios/fiber.h"
 #include <memory>
+#include <atomic>
+#include <csetjmp>
 // Weak fiber symbols: every real/synthetic link of this TU links
 // fiber.cpp (+arm64 asm on arm64) -- CMake OBJECT lib, project.yml,
 // and tools/test_tools.py. Weak only lets FiberBackendAvailable()
@@ -63,6 +65,13 @@ uint32_t g_data_format[4] = {};
 bool g_motor_enabled = true, g_speaker[4] = {}, g_wpad_init = false;
 uint32_t g_kpad_prev_buttons = 0;
 bool g_clock_enabled = false;
+// m70 cooperative stop state (see upstream_hooks.h).
+std::atomic<bool> g_stop_requested{false};
+thread_local std::jmp_buf* g_stop_jmp = nullptr;
+void CheckGuestStop() {
+  if (g_stop_requested.load(std::memory_order_acquire) && g_stop_jmp)
+    std::longjmp(*g_stop_jmp, 1);
+}
 std::function<void()> g_clock_tick;
 uint64_t g_clock_last_ns = 0;
 bool g_in_irq = false;
@@ -160,7 +169,31 @@ void SetGuestClock(bool enabled, std::function<void()> on_tick) {
   g_clock_tick = std::move(on_tick);
   g_clock_last_ns = 0;
 }
+void RequestGuestStop() {
+  g_stop_requested.store(true, std::memory_order_release);
+}
+void ClearGuestStop() {
+  g_stop_requested.store(false, std::memory_order_release);
+}
+bool GuestStopRequested() {
+  return g_stop_requested.load(std::memory_order_acquire);
+}
+bool RunGuestGuarded(const std::function<void()>& fn) {
+  std::jmp_buf buf;
+  std::jmp_buf* prev = g_stop_jmp;
+  g_stop_jmp = &buf;
+  if (setjmp(buf) != 0) {  // longjmp from a poll/backedge check
+    g_stop_jmp = prev;
+    g_in_irq = false;
+    g_current_fiber = nullptr;  // abandoned fiber: never resumed
+    return true;
+  }
+  fn();
+  g_stop_jmp = prev;
+  return false;
+}
 void ResetHookSessionState() {
+  ClearGuestStop();
   g_pending.clear();
   for (int i = 0; i < 4; i++) {
     g_sampling_cb[i] = g_connect_cb[i] = g_extension_cb[i] = 0;
@@ -255,6 +288,7 @@ void TickGuestClock(PPCContext* ctx, uint8_t* base) {
 }
 }  // namespace bkr
 extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
+  CheckGuestStop();  // m70: loop backedges are stop points
   g_diag.irq_checks++;
   bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
   // m65: PPC_CHECK_IRQ is now unconditional at loop backedges;
@@ -295,6 +329,7 @@ extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCCo
 // st8 to the write-gather pipe and re-triggered side-effect
 // registers on the read half of every narrow write.
 static uint32_t MmioRead(uint32_t ea, int width) {
+  CheckGuestStop();  // m70: MMIO polls are stop points
   g_diag.mmio_reads++;
   bkr::TickGuestClock(nullptr, nullptr);  // m65 poll-wait clock
   uint32_t v = 0;
@@ -307,6 +342,7 @@ static uint32_t MmioRead(uint32_t ea, int width) {
          bkr::MmioLaneShift(ea, width);
 }
 static void MmioWrite(uint32_t ea, uint32_t v, int width) {
+  CheckGuestStop();
   g_diag.mmio_writes++;
   uint32_t lane = (v << bkr::MmioLaneShift(ea, width)) &
                   bkr::MmioLaneMask(ea, width);

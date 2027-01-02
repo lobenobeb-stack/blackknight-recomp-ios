@@ -89,7 +89,7 @@ int main() {
     assert(bus.Write(0xCD800030u, 1u << 30, 4));               // W1C
     assert(bus.Read(0xCD800030u, v, 4) && !(v & (1u << 30)));
     // CP mirror at CD000000 is CP status, not IPC.
-    assert(bus.Read(0xCD000000u, v, 4) && v == 0);
+    assert(bus.Read(0xCD000000u, v, 4) && v == 0x0Cu);
   }
 
   // 7: DI probe sequence + disc-ID magic + ES ioctlv outputs.

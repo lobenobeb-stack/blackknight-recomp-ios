@@ -93,6 +93,24 @@ void TickGuestClock(PPCContext* ctx, uint8_t* base);
 // stale guest callback addresses never fire into a new session.
 // The generated-function registry is link-time state and stays.
 void ResetHookSessionState();
+// m70 cooperative guest stop (restart crash fix): the guest entry
+// call may spin forever in an MMIO poll / loop backedge and never
+// return to RunFrame. Restart previously created a new session
+// over it -- ResetHookSessionState freed the guest fibers and
+// SetGuestBase/SetMmioBus swapped globals while the old guest was
+// still executing on them (UAF crash on every Restart). Now
+// RequestGuestStop() arms a flag checked at every MMIO access and
+// ppc_check_irq backedge; the guest thread longjmps out of
+// generated code (which is -fno-exceptions, so C++ exceptions
+// cannot unwind it) to the RunGuestGuarded frame that dispatched
+// it. Lifecycle code must wait for the guest block to finish
+// before touching session/fiber/global state.
+void RequestGuestStop();
+void ClearGuestStop();
+bool GuestStopRequested();
+// Run fn() on the guest thread; returns true if it was stopped
+// via RequestGuestStop, false if it returned normally.
+bool RunGuestGuarded(const std::function<void()>& fn);
 }  // namespace bkr
 
 // The 33 ovr_* overrides (defined in upstream_hooks.cpp).

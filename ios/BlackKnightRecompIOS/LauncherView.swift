@@ -687,6 +687,7 @@ struct GameView: View {
 
     private var bootBlocked: Bool {
         stage != "guest running" && stage != "starting…"
+            && stage != "restarting…"
     }
 
     private var blockedMessage: String {
@@ -775,7 +776,7 @@ struct GameView: View {
                                   haptics: haptics,
                                   sizeScale: touchSize)
             }
-            if stage == "starting…" {
+            if stage == "starting…" || stage == "restarting…" {
                 VStack(spacing: 10) {
                     ProgressView().tint(paleGold)
                     Text("Building shaders…")

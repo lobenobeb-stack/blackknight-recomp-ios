@@ -511,6 +511,23 @@ chk(launcher.count("editing: true") == 2,
 chk("Text(fpsText)" in launcher, "m69 FPS counter kept")
 print("static_check ok (m69)")
 
+# m70: restart crash (cooperative guest stop + wait before teardown)
+# and CP-idle/VI-DPV/ARAM-DMA poll semantics. FPS kept, no boot text.
+hooks = (root / "runtime/cpu/upstream_hooks.cpp").read_text()
+bridge = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("RequestGuestStop", "RunGuestGuarded", "CheckGuestStop"):
+    chk(needle in hooks, f"m70 guest stop missing {needle}")
+chk("StopGuestAndWait" in bridge and "RunGuestGuarded" in bridge,
+    "m70 bridge must stop+wait guest before teardown/restart")
+chk("0x0Cu" in hw and "vi_line_" in hw,
+    "m70 CP idle / VI DPV line missing")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk("Text(fpsText)" in launcher, "m70 FPS counter kept")
+chk(launcher.count("Text(bootProgress)") == 1,
+    "m70 boot text only in pause About")
+print("static_check ok (m70)")
+
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art

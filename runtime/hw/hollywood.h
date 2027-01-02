@@ -196,7 +196,14 @@ struct Hollywood {
       FlushFifo();
     if (IsIpc(ea)) { v = IpcRead(off); return true; }
     if (block == 0x000000) {  // CP
-      if (off == 0x00) { v = 0; return true; }  // status: drained
+      if (off == 0x00) {
+        // CP status (Dolphin CP_SR): bit2 read-idle, bit3 command
+        // idle. m70: returned 0 = never idle, so GXInit/GXWaitDrawDone
+        // style polls on CP idle spun before any FIFO work. FIFO is
+        // drained synchronously here, so idle is the truth.
+        v = fifo_buf.empty() ? 0x0Cu : 0u;
+        return true;
+      }
       if (off == 0x04) {  // clear(hi16) | token(lo16)
         v = pe_token_;
         return true;
@@ -210,7 +217,11 @@ struct Hollywood {
       if (off == 0x10) { v = pe_token_; return true; }
     }
     if (block == 0x002000) {  // VI
-      if (off == 0x24) { v = vi_vtr_; return true; }  // DPV/retrace
+      // m70: DPV (0x24) is the current display line, not the
+      // retrace count. Returning a 0-511 field counter made
+      // line-target polls (wait for line N / blanking) miss or
+      // spin. Line advances per retrace in BumpRetrace.
+      if (off == 0x24) { v = vi_line_; return true; }  // DPV line
       if (off >= 0x28 && off <= 0x38) { v = Reg(0x002000 + off); return true; }
     }
     if (block == 0x003000) {  // PI
@@ -247,6 +258,7 @@ struct Hollywood {
       if (rel == 0x0C) {  // EXI CR: TSTART cleared on completion
         v = Reg(ea & 0xFFFFCu) & ~1u; return true;
       }
+      if (rel == 0x10) { v = 0; return true; }  // DATA: no device ID
     }
     if (block == 0x006000 && off == 0xC08) {  // AISCNT
       v = ai_sample_count_;
@@ -420,7 +432,13 @@ struct Hollywood {
           DspPushMail(0xDCD10000u);
       }
       RefreshLevels();
-    } else if (block == 0x005000 && off == 0x28 && (mask & 0x80000000u)) {
+    } else if (block == 0x005000 && off == 0x28 &&
+               (mask & 0xFFFFu) && (merged & 0x7FFFFFFFu)) {
+      // m70: bit31 is direction (1=ARAM->guest), not a start bit;
+      // the transfer fires on the write that completes the length.
+      // Hi16-only writes defer (hi-then-lo sequence previously
+      // fired with stale/zero len, then never again: AX ucode DMA
+      // silently lost). Full32 and lo16 writes fire.
       ArDma(merged);
     } else if (block == 0x005000 && off == 0x34 && (merged & 0x8000u)) {
       DspDma(merged);

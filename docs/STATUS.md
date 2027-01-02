@@ -1,3 +1,23 @@
+# Status — 2027-01-01 (milestone 70: restart crash + boot polls)
+
+Honest status: **NOT playable yet, no title/menu/first-level proof
+on iPhone. m69: black screen 0 FPS, Restart crashed every time.**
+m70 root cause (restart): guest entry spins in MMIO poll and never
+returns; Restart built a new session over it, freeing guest fibers/
+memory and swapping globals under the live guest (UAF). Fix:
+cooperative guest stop (flag checked at MMIO accesses + loop
+backedges, longjmp out of -fno-exceptions generated code) and
+bridge stop+wait before any teardown/new session; refuse to start
+over a guest that does not stop. Boot polls fixed: CP status
+read/command idle (was 0 = never idle), VI DPV = display line (was
+retrace counter), ARAM DMA fires on length-completing write (hi/lo
+lane sequence lost AX ucode DMA), EXI DATA = no device. FPS kept,
+boot text only in pause About, touch editor + pause menu kept.
+ctest 50/50 incl. test_milestone70. Swift gate is Codemagic.
+Next: push, Codemagic, inject existing dylib, SideStore Play;
+if still black, pause -> About poll/disc/IPC/FIFO counts name the
+next wall. AX voices still silent (cmdlists captured/counted).
+
 # Status — 2027-01-01 (milestone 46: dylib route hardening + IRQ fixes)
 
 Honest status: **NOT playable yet, no first-level proof. Gabe

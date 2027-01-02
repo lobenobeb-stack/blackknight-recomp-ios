@@ -297,6 +297,20 @@ struct PlayState {
   NSString* detail = @"";
 };
 PlayState& Play() { static PlayState p; return p; }
+// m70 restart crash fix: request cooperative guest stop and wait
+// for the guest block to actually finish before any teardown or
+// new session touches fibers/globals/session. The guest checks
+// the stop flag at every MMIO poll and loop backedge, so this
+// returns in milliseconds even from a hardware poll spin; the
+// bound only guards a guest stuck outside generated code, in
+// which case callers must NOT proceed (return false).
+bool StopGuestAndWait(PlayState& p) {
+  if (!p.guest_in_flight.load()) return true;
+  bkr::RequestGuestStop();
+  for (int i = 0; i < 2500 && p.guest_in_flight.load(); i++)
+    [NSThread sleepForTimeInterval:0.002];
+  return !p.guest_in_flight.load();
+}
 NSString* StageName(bkr::BootStage s) {
   switch (s) {
     case bkr::BootStage::kNoPrivateData: return @"no private data injected";
@@ -358,8 +372,16 @@ NSString* StageName(bkr::BootStage s) {
   // fibers/hook state into the next Play. Tear down first so
   // every Play is a clean boot attempt (DolphiniOS-style session
   // lifecycle: one emulation session, fully stopped before next).
+  // m70: never build a new session over a live guest (that freed
+  // its fibers/memory under it = Restart crash). Stop + wait;
+  // if it somehow does not stop, refuse to start over it.
+  if (!StopGuestAndWait(p)) {
+    p.stage = @"restarting\u2026";
+    return p.stage;
+  }
+  bkr::ClearGuestStop();
   p.generation++;
-  if (p.session && !p.guest_in_flight.load()) p.session->Shutdown();
+  if (p.session) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
   p.paused = NO; p.pacer = bkr::FramePacer{};
   // Private manifest + GameData scan (injected locally, never imported).
@@ -721,10 +743,15 @@ NSString* StageName(bkr::BootStage s) {
   uint64_t gen = p.generation;
   dispatch_async(guestQ, ^{
     (void)video; (void)audio; (void)table;  // keep alive (m62)
-    for (uint32_t i = 0; i < due; i++) {
-      if (gen != Play().generation) break;
-      session->RunFrame();
-    }
+    // m70: guarded so RequestGuestStop longjmps out of a guest
+    // poll spin instead of the block never returning (serial
+    // queue then blocked every later Play/Restart forever).
+    bkr::RunGuestGuarded([&] {
+      for (uint32_t i = 0; i < due; i++) {
+        if (gen != Play().generation) break;
+        session->RunFrame();
+      }
+    });
     p.guest_in_flight.store(false);
   });
   [self refreshDetail];
@@ -738,8 +765,16 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (void)stopPlay {
   PlayState& p = Play();
+  // m70: never build a new session over a live guest (that freed
+  // its fibers/memory under it = Restart crash). Stop + wait;
+  // if it somehow does not stop, refuse to start over it.
+  if (!StopGuestAndWait(p)) {
+    p.stage = @"restarting\u2026";
+    return p.stage;
+  }
+  bkr::ClearGuestStop();
   p.generation++;
-  if (p.session && !p.guest_in_flight.load()) p.session->Shutdown();
+  if (p.session) p.session->Shutdown();
   p.session.reset(); p.video.reset(); p.audio.reset();
   p.running = NO; p.paused = NO;
   p.pacer = bkr::FramePacer{};
