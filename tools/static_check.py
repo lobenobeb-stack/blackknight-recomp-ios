@@ -434,7 +434,7 @@ sess = (root / "runtime/kernel/runtime_session.h").read_text()
 # only on SWING/GUARD. The busy m44 decoration must not come back.
 for needle in ("enum Kind { case sword, shield }",
                "frame(width: 88, height: 88)",
-               "frame(width: 42, height: 42)",
+               "frame(width: 46, height: 46)",
                "chevron.up", "Capsule()"):
     chk(needle in touch, f"m45 clean controls missing {needle}")
 for banned in ("rivet", "Rivet", "crown", "banner", "spear",
@@ -541,7 +541,8 @@ print("static_check ok (m46)")
 # the local dylib-build object cache.
 hooks = (root / "runtime/cpu/upstream_hooks.cpp").read_text()
 for needle in ("bkr_ppc_mem_fault", "ppc_call_indirect", "mmio_read32",
-               "ppc_mtspr", "g_ppcIrqPending", 'used, visibility'):
+               "ppc_mtspr", "g_ppcIrqPending",
+               'visibility("default"), used'):
     chk(hooks.count(needle) >= 2, f"m47 anchor missing {needle}")
 chk("generated/dylib-build/" in inj, "m47 injector cache ignore missing")
 # m48: explicit exported-symbols list + CI nm check. Strings in the
@@ -620,10 +621,14 @@ for needle in ("pauseMenu", "Building shaders", '"Controls"',
                '"Quit"', "openPause"):
     chk(needle in launcher, f"m66 pause menu missing {needle}")
 touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
-for label in ('faceButton("A")', 'faceButton("B")', 'faceButton("X")',
-              'faceButton("Y")', 'shieldButton("Z")', 'smallButton("C")',
-              'roundAction("SWING")', 'roundAction("GUARD")',
+for label in ('faceButton("B")', 'faceButton("Y")',
+              'shieldButton("Z")', 'smallButton("C")',
+              'roundAction("GUARD")', 'jumpButton.offset',
+              'swingButton.offset',
               'pill("PLUS")', 'pill("MINUS")'):
     chk(touch.count(label) == 1, f"m66 exactly one {label}")
 chk(launcher.count("pause.fill") == 1, "m66 exactly one pause button")
 print("static_check ok (m66)")
+
+if errs:
+    print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

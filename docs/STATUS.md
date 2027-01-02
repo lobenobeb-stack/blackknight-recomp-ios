@@ -839,11 +839,12 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
   RESETS self-clear), ARAM DMA busy bit clears, DICVR cover
   closed, PI SI/EXI levels. Poll instrumentation: boot overlay
   now names top polled register + last read/write addr/value.
-- Controls: one set only (one stick/dpad/A/B/X/Y/Z/C/SWING/
-  GUARD/+/-/pause), small NX native-port translucent style,
-  medieval tint only (blue A, crimson B/SWING, steel GUARD/Z
-  shield, cyan stick knob, thin gold rim). Boot overlay moved
-  below top row so it no longer covers SWING/+/GUARD.
+- Controls: one set only (one stick/dpad/A/B/X/Y/Z/C/GUARD/
+  +/-/pause), small NX native-port translucent style, medieval
+  tint only. Layout per Gabe: A prominent JUMP (bottom), X left
+  with sword = swing (shake mapped to X), B right = guard
+  trigger, Y top, Z/C small near B, GUARD top row moved up.
+  Boot overlay below top row, no longer covers controls.
 - Pause button opens pause menu: Resume/Controls/Graphics/
   Audio/Display/Save/Quit, wired to launcher AppStorage.
   Controls/volume live; graphics/display next Play (stated).

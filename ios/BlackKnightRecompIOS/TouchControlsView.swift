@@ -26,8 +26,9 @@ struct TouchControlsView: View {
     private func feed() {
         BKRBridge.setTouchA(pressed.contains("A"), b: pressed.contains("B"),
                            x: pressed.contains("X"), y: pressed.contains("Y"),
-                           swing: pressed.contains("SWING"),
-                           guard: pressed.contains("GUARD"),
+                           swing: pressed.contains("X"),
+                           guard: pressed.contains("GUARD")
+                               || pressed.contains("B"),
                            z: pressed.contains("Z"),
                            c: pressed.contains("C"),
                            plus: pressed.contains("PLUS"),
@@ -47,15 +48,14 @@ struct TouchControlsView: View {
                     .position(x: leftHanded ? geo.size.width - 76 : 76,
                               y: geo.size.height - 76)
                 buttons.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? 76 : geo.size.width - 76,
-                              y: geo.size.height - 76)
+                    .position(x: leftHanded ? 92 : geo.size.width - 92,
+                              y: geo.size.height - 82)
                 HStack(spacing: 10) {
                     pill("MINUS")
-                    roundAction("SWING")
                     pill("PLUS")
-                    roundAction("GUARD")
+                    roundAction("GUARD").offset(y: -6)
                 }
-                .position(x: geo.size.width / 2, y: 38)
+                .position(x: geo.size.width / 2, y: 36)
                 dpad.scaleEffect(sizeScale)
                     .position(x: leftHanded ? geo.size.width - 76 : 76,
                               y: geo.size.height - 178)
@@ -166,14 +166,49 @@ struct TouchControlsView: View {
 
     private var buttons: some View {
         ZStack {
-            faceButton("Y").offset(y: -38)
-            faceButton("X").offset(x: -38)
-            faceButton("B").offset(x: 38)
-            faceButton("A").offset(y: 38)
-            smallButton("C").offset(x: -58, y: -14)
-            shieldButton("Z").offset(x: -58, y: 26)
+            faceButton("Y").offset(y: -42)
+            swingButton.offset(x: -42)          // X = sword swing
+            faceButton("B").offset(x: 42)       // B = guard trigger
+            jumpButton.offset(y: 44)            // A = jump, prominent
+            smallButton("C").offset(x: 74, y: -20)   // near B
+            shieldButton("Z").offset(x: 74, y: 20)   // near B
         }
-        .frame(width: 132, height: 116)
+        .frame(width: 170, height: 130)
+    }
+
+    // A: prominent jump button (Wii Remote A jumps in Black Knight).
+    private var jumpButton: some View {
+        let isPressed = pressed.contains("A")
+        return VStack(spacing: 0) {
+            Text("A")
+                .font(.system(size: 19, weight: .bold, design: .rounded))
+            Text("JUMP")
+                .font(.system(size: 7, weight: .bold, design: .rounded))
+                .opacity(0.85)
+        }
+        .foregroundColor(.white)
+        .frame(width: 52, height: 52)
+        .background(enamel(enamelColor("A"), pressed: isPressed))
+        .scaleEffect(isPressed ? 0.93 : 1.0)
+        .animation(.easeOut(duration: 0.08), value: isPressed)
+        .gesture(pressGesture("A"))
+    }
+
+    // X: sword swing (Wii Remote shake mapped to X).
+    private var swingButton: some View {
+        let isPressed = pressed.contains("X")
+        return VStack(spacing: 0) {
+            MedievalIcon(kind: .sword, color: paleGold)
+                .frame(width: 16, height: 16)
+            Text("X")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+        }
+        .frame(width: 46, height: 46)
+        .background(enamel(enamelColor("SWING"), pressed: isPressed))
+        .scaleEffect(isPressed ? 0.93 : 1.0)
+        .animation(.easeOut(duration: 0.08), value: isPressed)
+        .gesture(pressGesture("X"))
     }
 
     private func faceButton(_ label: String) -> some View {
@@ -181,7 +216,7 @@ struct TouchControlsView: View {
         return Text(label)
             .font(.system(size: 16, weight: .bold, design: .rounded))
             .foregroundColor(label == "Y" ? paleGold : .white)
-            .frame(width: 42, height: 42)
+            .frame(width: 46, height: 46)
             .background(enamel(enamelColor(label), pressed: isPressed))
             .scaleEffect(isPressed ? 0.93 : 1.0)
             .animation(.easeOut(duration: 0.08), value: isPressed)
@@ -236,7 +271,7 @@ struct TouchControlsView: View {
                 .font(.system(size: 8, weight: .bold, design: .rounded))
                 .foregroundColor(.white)
         }
-        .frame(width: 52, height: 52)
+        .frame(width: 54, height: 54)
         .background(enamel(enamelColor(label), pressed: isPressed))
         .scaleEffect(isPressed ? 0.93 : 1.0)
         .animation(.easeOut(duration: 0.08), value: isPressed)
