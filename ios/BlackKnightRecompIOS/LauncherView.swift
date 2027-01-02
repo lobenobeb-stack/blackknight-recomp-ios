@@ -107,8 +107,14 @@ struct LauncherView: View {
                              presentFilter: $presentFilter,
                              thermalGuard: $thermalGuard,
                              audioBufferMs: $audioBufferMs,
+                             perfPreset: $perfPreset,
                              backgroundImage: backgroundImage,
-                             onApplySettings: { startPlaySettingsOnly() }) {
+                             onApplySettings: { startPlaySettingsOnly() },
+                             onRestart: {
+                                 BKRBridge.stopPlay(); playing = false
+                                 DispatchQueue.main.asyncAfter(
+                                     deadline: .now() + 0.35) { startPlay() }
+                             }) {
                         BKRBridge.stopPlay()
                         playing = false
                     }
@@ -323,6 +329,28 @@ struct LauncherView: View {
                     .stroke(hairline, lineWidth: 1))
         }
         .frame(maxWidth: 680, alignment: .leading)
+    }
+
+    private func applyPausePreset(_ name: String) {
+        switch name {
+        case "low":
+            internalScale = 1; fpsMode = "original30"
+            anisotropy = 1; textureFilter = 0; mipCap = 4
+            presentFilter = 0; thermalGuard = 0; audioBufferMs = 100
+        case "high":
+            internalScale = 2; fpsMode = "native60"
+            anisotropy = 8; textureFilter = 1; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 25
+        case "ultra":
+            internalScale = 3; fpsMode = "native60"
+            anisotropy = 16; textureFilter = 1; mipCap = 0
+            presentFilter = 1; thermalGuard = 2; audioBufferMs = 10
+        default:
+            internalScale = 2; fpsMode = "original30"
+            anisotropy = 4; textureFilter = 0; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 50
+        }
+        onApplySettings()
     }
 
     private func row<Content: View>(_ label: String,
@@ -631,8 +659,10 @@ struct GameView: View {
     @Binding var presentFilter: Int
     @Binding var thermalGuard: Int
     @Binding var audioBufferMs: Int
+    @Binding var perfPreset: String
     var backgroundImage: UIImage? = nil
     var onApplySettings: () -> Void = {}
+    var onRestart: () -> Void = {}
     var onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
@@ -649,7 +679,7 @@ struct GameView: View {
     private let gold = Color(red: 0.78, green: 0.60, blue: 0.24)
     private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
     private let sections = ["Resume", "Controls", "Graphics",
-                            "Audio", "Display", "Save", "Quit"]
+                            "Audio", "Display", "Save", "About", "Quit"]
 
     private var bootBlocked: Bool {
         stage != "guest running" && stage != "starting…"
@@ -926,8 +956,13 @@ struct GameView: View {
             sliderRow("Button size", $touchSize, 0.8...1.3)
             togRow("Left-handed", $leftHanded)
             togRow("Haptics", $haptics)
-            note("Applies right away. SWING is a sword swing, GUARD/Z blocks, C is Nunchuk C, + is START.")
+            note("Layout: A jump, X sword swing, B guard, Y, Z/C small near B, GUARD top, + START, - select. Stick moves, D-pad menus.")
+            note("Applies right away.")
         case "Graphics":
+            segRow("Preset", $perfPreset,
+                   [("Low", "low"), ("Balanced", "balanced"),
+                    ("High", "high"), ("Ultra", "ultra")])
+                .onChange(of: perfPreset) { name in applyPausePreset(name) }
             segRow("Resolution", $internalScale,
                    [("1x", 1), ("2x", 2), ("3x", 3)])
             segRow("Anisotropy", $anisotropy,
@@ -964,6 +999,9 @@ struct GameView: View {
                 .foregroundColor(paleGold)
                 .padding(.top, 10)
             note("Saves live in the app Documents folder and are written by the game itself. Deleting the app deletes saves.")
+        case "About":
+            note("Sonic and the Black Knight — standalone native iPhone port. Metal graphics, touch and controller, your own game copy inside the app. No emulator, no ISO importer.")
+            note("Pause stops new guest frames and throttles guest polling until you resume.")
         default:
             Button("Resume game") { resume() }
                 .font(MedievalFont.label)
@@ -972,8 +1010,37 @@ struct GameView: View {
                 .padding(.horizontal, 26)
                 .background(crimson)
                 .cornerRadius(12)
-            note("Pick a section on the left. Quit returns to the launcher.")
+            Button("Restart game") { onRestart() }
+                .font(MedievalFont.label)
+                .foregroundColor(paleGold)
+                .padding(.vertical, 10).padding(.horizontal, 22)
+                .background(Color.white.opacity(0.08))
+                .cornerRadius(12)
+                .padding(.top, 12)
+            note("Pick a section on the left. Restart boots the game fresh. Quit returns to the launcher.")
         }
+    }
+
+    private func applyPausePreset(_ name: String) {
+        switch name {
+        case "low":
+            internalScale = 1; fpsMode = "original30"
+            anisotropy = 1; textureFilter = 0; mipCap = 4
+            presentFilter = 0; thermalGuard = 0; audioBufferMs = 100
+        case "high":
+            internalScale = 2; fpsMode = "native60"
+            anisotropy = 8; textureFilter = 1; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 25
+        case "ultra":
+            internalScale = 3; fpsMode = "native60"
+            anisotropy = 16; textureFilter = 1; mipCap = 0
+            presentFilter = 1; thermalGuard = 2; audioBufferMs = 10
+        default:
+            internalScale = 2; fpsMode = "original30"
+            anisotropy = 4; textureFilter = 0; mipCap = 0
+            presentFilter = 0; thermalGuard = 1; audioBufferMs = 50
+        }
+        onApplySettings()
     }
 
     private func row<Content: View>(_ label: String,

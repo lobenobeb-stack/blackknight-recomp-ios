@@ -456,6 +456,20 @@ hw = (root / "runtime/hw/hollywood.h").read_text()
 for needle in ("FlushFifo();", "pe_token_status_ = false",
                "pe_finish_status_ = false"):
     chk(needle in hw, f"m45 Hollywood boot fix missing {needle}")
+# m67: DSPCR RES auto-clear (phone poll 0xCC00500A=0x0805),
+# pause throttles guest, pause menu preset/restart/about.
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("dspcr_ = 0x0804u", "RES/PIINT/DMASTAT never latch",
+               "0x0805 -> 0x0804", "SetPaused"):
+    chk(needle in hw, f"m67 hollywood missing {needle}")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+for needle in ('"About"', "Restart game", "applyPausePreset",
+               "A jump, X sword swing"):
+    chk(needle in launcher, f"m67 pause menu missing {needle}")
+chk("SetPaused(paused)" in (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text(),
+    "m67 bridge pause forwarding missing")
+print("static_check ok (m67)")
+
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art
@@ -629,6 +643,20 @@ for label in ('faceButton("B")', 'faceButton("Y")',
     chk(touch.count(label) == 1, f"m66 exactly one {label}")
 chk(launcher.count("pause.fill") == 1, "m66 exactly one pause button")
 print("static_check ok (m66)")
+
+# m67: DSPCR RES auto-clear (phone poll 0xCC00500A=0x0805),
+# pause throttles guest, pause menu preset/restart/about.
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("dspcr_ = 0x0804u", "RES/PIINT/DMASTAT never latch",
+               "0x0805 -> 0x0804", "SetPaused"):
+    chk(needle in hw, f"m67 hollywood missing {needle}")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+for needle in ('"About"', "Restart game", "applyPausePreset",
+               "A jump, X sword swing"):
+    chk(needle in launcher, f"m67 pause menu missing {needle}")
+chk("SetPaused(paused)" in (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text(),
+    "m67 bridge pause forwarding missing")
+print("static_check ok (m67)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

@@ -632,6 +632,7 @@ NSString* StageName(bkr::BootStage s) {
   PlayState& p = Play();
   p.paused = paused;
   p.pacer.SetPaused(paused, bkr::ios::MonotonicNanos());
+  if (p.session) p.session->SetPaused(paused);  // m67 guest poll
 }
 + (void)setThermalState:(NSInteger)state lowPower:(BOOL)lowPower {
   PlayState& p = Play();

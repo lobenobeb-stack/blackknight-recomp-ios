@@ -60,11 +60,10 @@ int main() {
   assert(bus.Read(0xCC006438u, v, 4) && v == 0);   // SISR no error
   assert(bus.Read(0xCC006004u, v, 4) && v == 0);   // DICVR closed
 
-  // DSPCR reset: hold RES, release -> ROM boot mail DCD10000.
+  // DSPCR reset (m67 corrected): RES write resets + auto-clears.
   assert(bus.Write(0xCC005008u, 0x00010000u, 2));  // hi16 lane noop-ish
-  assert(bus.Write(0xCC00500Au, 0x0001u, 2));      // RES=1 (lo16)
-  assert(bus.Read(0xCC005004u, v, 4) && v == 0);   // no mail yet
-  assert(bus.Write(0xCC00500Au, 0x0000u, 2));      // RES=0 release
+  assert(bus.Write(0xCC00500Au, 0x0805u, 2));      // INIT|HALT|RES
+  assert(bus.Read(0xCC00500Au, v, 2) && (v & 0xFFFFu) == 0x0884u);
   assert(hw.stats.dsp_resets == 1);
   assert(bus.Read(0xCC005004u, v, 2) && (v >> 16) == 0xDCD1u);
   assert(bus.Read(0xCC005006u, v, 2) && (v & 0xFFFFu) == 0x0000u);

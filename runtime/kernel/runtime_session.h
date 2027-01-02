@@ -479,6 +479,8 @@ class RuntimeSession {
   const HollywoodStats& hollywood_stats() const {
     return hollywood_.stats;
   }
+  // m67 pause menu: throttle guest MMIO polls while paused.
+  void SetPaused(bool p) { hollywood_.SetPaused(p); }
  private:
   // Live pad cached per VI retrace: WPAD+KPAD reads in the same
   // field see one consistent sample (swing edge not consumed

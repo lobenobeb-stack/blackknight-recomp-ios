@@ -36,7 +36,10 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #include "mmio.h"
@@ -99,7 +102,7 @@ struct Hollywood {
     ai_sample_count_ = 0; ai_acc_ = 0;
     cp_idle_ = false;
     hw_regs_.clear(); read_counts_.clear();
-    run_addr_ = 0; run_count_ = 0; dsp_res_held_ = false;
+    run_addr_ = 0; run_count_ = 0; dspcr_ = 0x0804u; paused_.store(false);
     // ARAM contents survive a session restart like hardware RAM
     // would across a guest reboot only if re-uploaded; clear it so
     // a stale DSP image is never silently reused.
@@ -143,7 +146,13 @@ struct Hollywood {
           return Write(0xCD800000u + off, v, width);
         });
   }
+  void SetPaused(bool p) { paused_.store(p); }
   bool Read(uint32_t ea, uint32_t& v, int width = 4) {
+    // m67 pause: guest may spin in entry poll (never returns to
+    // RunFrame); throttle MMIO reads while pause menu is open so
+    // retrace/clock effectively stop, resume continues same poll.
+    if (paused_.load())
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
     bool ok = ReadInner(ea, v, width);
     if (ok) NoteRead(ea, v);
     return ok;
@@ -209,6 +218,7 @@ struct Hollywood {
       if (off == 0x04) { v = pi_.mask; return true; }
     }
     if (block == 0x005000) {  // DSP
+      if (off == 0x08) { v = dspcr_; return true; }  // DSPCR lo16
       if (off == 0x00) { v = dsp_mail_out_ & ~0x80000000u; return true; }
       if (off == 0x04) {
         // DSP->CPU mailbox: set bit = mail valid (WiiBrew
@@ -257,8 +267,6 @@ struct Hollywood {
     if (block == 0x008000) {  // write-gather pipe: exact FIFO bytes
       if (cp_idle_) {  // new work: CP no longer read-idle (m46)
         cp_idle_ = false;
-    hw_regs_.clear(); read_counts_.clear();
-    run_addr_ = 0; run_count_ = 0; dsp_res_held_ = false;
         pi_.SetLevel(kPiCp, false);
         UpdateIrq();
       }
@@ -368,26 +376,32 @@ struct Hollywood {
         DspMailIn((uint32_t(dsp_mail_hi_) << 16) | (merged & 0xFFFFu));
       }
     } else if (block == 0x005000 && off == 0x08) {
-      // DSPCR lo16 (WiiBrew Hardware/DSP): AIDINT bit3, ARINT
-      // bit5, DSPINT bit7 are write-1-to-clear; masks bit4/6/8.
-      // m62: old mask 0x3A cleared mask bits and never DSPINT,
-      // so the DSP PI line could never ack (IRQ storm / AX wait).
-      uint32_t ctrl = merged & 0xFFFFu;
-      uint32_t clear = ctrl & 0x00A8u;
-      regs_[key] = (merged & ~0x00A8u) | (old_reg & 0x00A8u & ~clear);
-      // m66 DSPCR RES bit0 (WiiBrew Hardware/DSP): SDK DSPReset
-      // holds RES then releases it and polls mail-from-DSP for
-      // the ROM boot mail DCD10000. Before: no reset handling,
-      // mail never arrived, AX/DSP init spun forever.
-      if (ctrl & 0x1u) {
-        if (!dsp_res_held_) {
-          dsp_out_queue_.clear();
-          dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
-          ax_initialized_ = false;
-        }
-        dsp_res_held_ = true;
-      } else if (dsp_res_held_) {
-        dsp_res_held_ = false;
+      // m67 DSPCR (0xCC00500A, WiiBrew Hardware/DSP + Dolphin
+      // UDSPControl): bit0 RES, bit1 PIINT, bit2 HALT, bit3
+      // AIDINT, bit4 AIDINTMSK, bit5 ARINT, bit6 ARINTMSK, bit7
+      // DSPINT, bit8 DSPINTMSK, bit9 ARDMASTAT, bit10 DMASTAT,
+      // bit11 INIT/BOOTMODE. iPhone m66: guest wrote 0x0805
+      // (INIT|HALT|RES) then polled RES -- hardware auto-clears
+      // RES when reset completes (__OSStopAudioSystem/DSP_Reset:
+      // while (DSPCR & RES);). m66 stored RES=1 forever waiting
+      // for a release write that never comes: 1.36B reads.
+      // Status bits 3/5/7 write-1-to-clear; masks/HALT/INIT
+      // store; DMASTAT bits read 0 (sync DMA complete); PIINT
+      // is a pulse asserting DSPINT, reads back 0; RES performs
+      // reset now and reads back 0 (0x0805 -> 0x0804).
+      uint32_t written = (v & mask) & 0xFFFFu;
+      if (!(mask & 0xFFFFu)) { RefreshLevels(); return true; }
+      uint32_t next = dspcr_;
+      next = (next & ~0x0154u) | (written & 0x0154u);  // masks+HALT
+      next = (next & ~0x0800u) | (written & 0x0800u);  // INIT
+      next &= ~(written & 0x00A8u);                    // W1C status
+      if (written & 0x0002u) next |= 0x0080u;          // PIINT pulse
+      dspcr_ = next & ~0x0603u;  // RES/PIINT/DMASTAT never latch
+      if (written & 0x0001u) {   // RES: reset completes now
+        dsp_out_queue_.clear();
+        dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
+        ax_initialized_ = false;
+        dsp_mail_hi_set_ = false;
         stats.dsp_resets++;
         DspPushMail(0xDCD10000u);  // ROM boot mail + DSPINT
       }
@@ -530,7 +544,7 @@ struct Hollywood {
                          ((ipc_ctrl_ & 0x02u) && (ipc_ctrl_ & 0x20u)));
     uint32_t aicr = Reg(0x006C00);
     pi_.SetLevel(kPiAi, (aicr & 0x8u) && (aicr & 0x4u));
-    uint32_t dspcr = Reg(0x005008) & 0xFFFFu;
+    uint32_t dspcr = dspcr_;
     pi_.SetLevel(kPiDsp,
         ((dspcr & 0x0008u) && (dspcr & 0x0010u)) ||  // AIDINT
         ((dspcr & 0x0020u) && (dspcr & 0x0040u)) ||  // ARINT
@@ -566,7 +580,7 @@ struct Hollywood {
   // silent rather than faking samples. AI DMA PCM path is real.
   void DspPushMail(uint32_t mail) {
     dsp_out_queue_.push_back(mail);
-    regs_[0x005008] |= 0x0080u;  // DSPINT
+    dspcr_ |= 0x0080u;  // DSPINT
     RefreshLevels();
   }
   void DspMailIn(uint32_t mail) {
@@ -638,7 +652,7 @@ struct Hollywood {
       stats.dsp_dma_blocks++; stats.dsp_dma_bytes += len;
     }
     regs_[0x005034] = ctrl & ~0x8000u;
-    regs_[0x005008] |= 0x0008u;  // AIDINT: AI DMA block done
+    dspcr_ |= 0x0008u;  // AIDINT: AI DMA block done
     RefreshLevels();
   }
   // ARAM DMA: MMADDR 0x5020, ARADDR 0x5024, LEN 0x5028 (bit31:
@@ -662,7 +676,7 @@ struct Hollywood {
     if (ok) {
       stats.ar_dma_transfers++;
       stats.ar_dma_bytes += len;
-      regs_[0x005008] |= 0x0020u;  // ARINT
+      dspcr_ |= 0x0020u;  // ARINT
       RefreshLevels();
     } else {
       stats.ar_dma_errors++;
@@ -686,7 +700,8 @@ struct Hollywood {
   uint32_t ai_sample_count_ = 0;
   uint32_t ai_acc_ = 0;
   bool cp_idle_ = false;
-  bool dsp_res_held_ = false;  // m66 DSPCR RES
+  uint32_t dspcr_ = 0x0804u;  // m67 INIT|HALT (IPL state)
+  std::atomic<bool> paused_{false};
   std::unordered_map<uint32_t, uint32_t> hw_regs_;  // m66 CD8000xx
   std::unordered_map<uint32_t, uint64_t> read_counts_;  // m66 poll
   uint32_t run_addr_ = 0;
