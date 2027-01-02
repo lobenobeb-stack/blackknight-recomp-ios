@@ -38,6 +38,8 @@ struct LauncherView: View {
     @State private var privateDataInjected = false
     @State private var artLoaded = false
     @State private var applyingPreset = false
+    @State private var editingControls = false
+    @AppStorage("touchLayoutV1") private var touchLayout = ""
 
     @AppStorage("internalScale") private var internalScale = 1
     @AppStorage("widescreen") private var widescreen = true
@@ -124,6 +126,15 @@ struct LauncherView: View {
                         content
                             .frame(maxWidth: .infinity,
                                    maxHeight: .infinity)
+                    }
+                }
+                if editingControls {
+                    TouchControlsView(opacity: $touchOpacity,
+                                      leftHanded: leftHanded,
+                                      haptics: haptics,
+                                      sizeScale: touchSize,
+                                      editing: true) {
+                        editingControls = false
                     }
                 }
             }
@@ -535,6 +546,20 @@ struct LauncherView: View {
                 divider
                 sliderRow("Button size", $touchSize, 0.8...1.3)
                 divider
+                row("Touch layout") {
+                    Button("Edit touch layout") {
+                        editingControls = true
+                    }
+                    .font(MedievalFont.label)
+                    .foregroundColor(paleGold)
+                }
+                divider
+                row("Layout") {
+                    Button("Reset layout") { touchLayout = "" }
+                        .font(MedievalFont.label)
+                        .foregroundColor(.white.opacity(0.8))
+                }
+                divider
                 tog("Left-handed layout", $leftHanded)
                 divider
                 tog("Touch haptics", $haptics)
@@ -568,7 +593,7 @@ struct LauncherView: View {
                         internalScale = 1; widescreen = true
                         fpsMode = "original30"; touchOpacity = 0.85
                         touchSize = 1.0; volume = 1.0
-                        leftHanded = false; showFps = false
+                        leftHanded = false; showFps = false; touchLayout = ""
                         haptics = true
                         applyPreset("balanced"); internalScale = 1
                         perfPreset = "custom"
@@ -650,6 +675,7 @@ struct GameView: View {
     @State private var pausedMenu = false
     @State private var section = "Resume"
     @State private var saveText = ""
+    @State private var editingControls = false
     private let padTimer = Timer.publish(every: 1.0 / 60.0,
                                          on: .main, in: .common).autoconnect()
     private let ink = Color(red: 0.07, green: 0.03, blue: 0.05)
@@ -744,7 +770,7 @@ struct GameView: View {
                     .ignoresSafeArea()
             }
             if !bootBlocked && !pausedMenu {
-                TouchControlsView(opacity: opacity,
+                TouchControlsView(opacity: $opacity,
                                   leftHanded: leftHanded,
                                   haptics: haptics,
                                   sizeScale: touchSize)
@@ -830,6 +856,15 @@ struct GameView: View {
             }
             if pausedMenu {
                 pauseMenu
+            }
+            if editingControls {
+                TouchControlsView(opacity: $opacity,
+                                  leftHanded: leftHanded,
+                                  haptics: haptics,
+                                  sizeScale: touchSize,
+                                  editing: true) {
+                    editingControls = false
+                }
             }
         }
         .onAppear {
@@ -917,6 +952,11 @@ struct GameView: View {
             sliderRow("Button size", $touchSize, 0.8...1.3)
             togRow("Left-handed", $leftHanded)
             togRow("Haptics", $haptics)
+            Button("Edit touch layout") { editingControls = true }
+                .font(MedievalFont.label)
+                .foregroundColor(paleGold)
+                .padding(.vertical, 10)
+            note("Drag every button, stick and D-pad, resize the selected one. Done saves, Cancel keeps the old layout.")
             note("Layout: A jump, X sword swing, B guard, Y, Z/C small near B, GUARD top, + START, - select. Stick moves, D-pad menus.")
             note("Applies right away.")
         case "Graphics":

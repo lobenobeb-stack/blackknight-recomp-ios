@@ -235,7 +235,7 @@ for needle in ('@AppStorage("internalScale")', '@AppStorage("widescreen")',
                'native60: fpsMode == "native60"', "widescreen: widescreen",
                "GameView(opacity: $touchOpacity", "leftHanded: $leftHanded",
                "showFps: $showFps", "haptics: $haptics",
-               "TouchControlsView(opacity: opacity"):
+               "TouchControlsView(opacity: $opacity"):
     chk(needle in launcher, f"launcher settings wiring missing {needle}")
 chk("onDisappear" in touch, "touch overlay must clear feed on exit")
 # Medieval default icon: real dims, decoded non-white (verify helper).
@@ -492,6 +492,25 @@ chk("showFps = true" in launcher and "Text(fpsText)" in launcher,
     "m68 FPS counter must stay on screen")
 print("static_check ok (m68)")
 
+# m69: touch layout editor -- every control draggable/resizable
+# (incl GUARD + X swing), persist AppStorage, edit from launcher
+# Controls and pause Controls, done/cancel/reset, FPS kept.
+touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
+for needle in ('"touchLayoutV1"', "TouchElementLayout",
+               "dragGesture", "selectedScale", "Reset layout",
+               '"Cancel"', '"Done"', "draftOpacity",
+               '"STICK", "DPAD", "A", "B", "X", "Y", "Z"',
+               '"C", "GUARD", "PLUS", "MINUS"',
+               "guard !editing else { return }"):
+    chk(needle in touch, f"m69 touch editor missing {needle}")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("Edit touch layout") == 2,
+    "m69 edit layout in launcher Controls and pause Controls")
+chk(launcher.count("editing: true") == 2,
+    "m69 editor presented from launcher and pause")
+chk("Text(fpsText)" in launcher, "m69 FPS counter kept")
+print("static_check ok (m69)")
+
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art
@@ -657,11 +676,13 @@ for needle in ("pauseMenu", "Building shaders", '"Controls"',
                '"Quit"', "openPause"):
     chk(needle in launcher, f"m66 pause menu missing {needle}")
 touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
-for label in ('faceButton("B")', 'faceButton("Y")',
-              'shieldButton("Z")', 'smallButton("C")',
-              'roundAction("GUARD")', 'jumpButton.offset',
-              'swingButton.offset',
-              'pill("PLUS")', 'pill("MINUS")'):
+for label in ('case "B": faceButton("B")', 'case "Y": faceButton("Y")',
+              'case "Z": shieldButton("Z")',
+              'case "C": smallButton("C")',
+              'case "GUARD": roundAction("GUARD")',
+              'case "A": jumpButton', 'case "X": swingButton',
+              'case "PLUS": pill("PLUS")',
+              'default: pill("MINUS")'):
     chk(touch.count(label) == 1, f"m66 exactly one {label}")
 chk(launcher.count("pause.fill") == 1, "m66 exactly one pause button")
 print("static_check ok (m66)")
@@ -701,6 +722,25 @@ chk(launcher.count("Text(bootProgress)") == 1,
 chk("showFps = true" in launcher and "Text(fpsText)" in launcher,
     "m68 FPS counter must stay on screen")
 print("static_check ok (m68)")
+
+# m69: touch layout editor -- every control draggable/resizable
+# (incl GUARD + X swing), persist AppStorage, edit from launcher
+# Controls and pause Controls, done/cancel/reset, FPS kept.
+touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
+for needle in ('"touchLayoutV1"', "TouchElementLayout",
+               "dragGesture", "selectedScale", "Reset layout",
+               '"Cancel"', '"Done"', "draftOpacity",
+               '"STICK", "DPAD", "A", "B", "X", "Y", "Z"',
+               '"C", "GUARD", "PLUS", "MINUS"',
+               "guard !editing else { return }"):
+    chk(needle in touch, f"m69 touch editor missing {needle}")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("Edit touch layout") == 2,
+    "m69 edit layout in launcher Controls and pause Controls")
+chk(launcher.count("editing: true") == 2,
+    "m69 editor presented from launcher and pause")
+chk("Text(fpsText)" in launcher, "m69 FPS counter kept")
+print("static_check ok (m69)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

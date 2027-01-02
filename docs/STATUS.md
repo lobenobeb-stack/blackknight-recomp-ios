@@ -859,3 +859,4 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
   exact register.
 
 - m68: DSP boot mail DCD10000 posts on unhalt (phone poll CC005004, last w DSPCR=0); mailbox hi peek/lo pop; boot text removed from game screen, diagnostics in pause About, FPS kept.
+- m69: touch layout editor -- drag/resize every control (stick/dpad/A jump/B guard/X swing/Y/Z/C/GUARD/+/-), selected-size + opacity sliders, reset, Done/Cancel, persisted AppStorage touchLayoutV1; edit from launcher Controls and pause Controls. FPS kept, no boot text.

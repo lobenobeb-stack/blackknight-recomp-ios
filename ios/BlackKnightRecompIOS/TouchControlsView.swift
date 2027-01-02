@@ -6,24 +6,46 @@ import SwiftUI
 // thin gold rim. No big glossy AI enamel, no emoji).
 // Presses feed BKRBridge -> runtime/input/touch_pad.h -> WPAD HLE.
 // Multitouch: each button is its own gesture target, stick drags.
+// m69: layout editor -- every control (stick, dpad, A/B/X/Y/Z/C,
+// GUARD, X swing, +/-) draggable + resizable, saved normalized
+// in AppStorage touchLayoutV1 (empty = default A jump/X swing/
+// B guard layout). Edit from launcher Controls or pause Controls.
+struct TouchElementLayout: Codable {
+    var x: Double
+    var y: Double
+    var scale: Double
+}
+
 struct TouchControlsView: View {
-    var opacity: Double
+    @Binding var opacity: Double
     var leftHanded: Bool
     var haptics: Bool = true
     var sizeScale: Double = 1.0
+    var editing: Bool = false
+    var onClose: () -> Void = {}
 
+    @AppStorage("touchLayoutV1") private var savedLayout = ""
     @State private var stickOffset: CGSize = .zero
     @State private var pressed: Set<String> = []
+    @State private var draft: [String: TouchElementLayout] = [:]
+    @State private var draftOpacity: Double = 0.85
+    @State private var selected = "A"
+    @State private var resetPending = false
+    @State private var dragID: String? = nil
+    @State private var dragStart: TouchElementLayout? = nil
 
     private let gold = Color(red: 0.78, green: 0.60, blue: 0.24)
     private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
     private let travel: CGFloat = 26
+    private let ids = ["STICK", "DPAD", "A", "B", "X", "Y", "Z",
+                       "C", "GUARD", "PLUS", "MINUS"]
 
     private func buzz() {
         guard haptics else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
     private func feed() {
+        guard !editing else { return }
         BKRBridge.setTouchA(pressed.contains("A"), b: pressed.contains("B"),
                            x: pressed.contains("X"), y: pressed.contains("Y"),
                            swing: pressed.contains("X"),
@@ -41,31 +63,244 @@ struct TouchControlsView: View {
                            stickY: Double(-stickOffset.height / travel))
     }
 
+    // Default layout (absolute pts -> normalized), Gabe layout:
+    // A jump bottom, X swing left, B guard right, Z/C near B.
+    private func defaultLayout(_ size: CGSize)
+        -> [String: TouchElementLayout] {
+        let w = Double(size.width), h = Double(size.height)
+        let sx = leftHanded ? w - 76 : 76.0
+        let bx = leftHanded ? 92.0 : w - 92
+        let by = h - 82
+        func e(_ x: Double, _ y: Double) -> TouchElementLayout {
+            TouchElementLayout(x: x / w, y: y / h, scale: 1)
+        }
+        return [
+            "STICK": e(sx, h - 76), "DPAD": e(sx, h - 178),
+            "Y": e(bx, by - 42), "X": e(bx - 42, by),
+            "B": e(bx + 42, by), "A": e(bx, by + 44),
+            "C": e(bx + 74, by - 20), "Z": e(bx + 74, by + 20),
+            "MINUS": e(w / 2 - 92, 36), "PLUS": e(w / 2 - 8, 36),
+            "GUARD": e(w / 2 + 76, 30),
+        ]
+    }
+
+    private func storedLayout() -> [String: TouchElementLayout]? {
+        guard !savedLayout.isEmpty,
+              let data = savedLayout.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(
+                  [String: TouchElementLayout].self, from: data),
+              ids.allSatisfy({ decoded[$0] != nil })
+        else { return nil }
+        return decoded
+    }
+
+    private func effectiveLayout(_ size: CGSize)
+        -> [String: TouchElementLayout] {
+        if editing && !draft.isEmpty { return draft }
+        return storedLayout() ?? defaultLayout(size)
+    }
+
+    private func baseSize(_ id: String) -> CGSize {
+        switch id {
+        case "STICK", "DPAD": return CGSize(width: 92, height: 92)
+        case "A": return CGSize(width: 52, height: 52)
+        case "GUARD": return CGSize(width: 54, height: 54)
+        case "Z": return CGSize(width: 36, height: 40)
+        case "C": return CGSize(width: 34, height: 34)
+        case "PLUS": return CGSize(width: 78, height: 32)
+        case "MINUS": return CGSize(width: 42, height: 32)
+        default: return CGSize(width: 46, height: 46)
+        }
+    }
+
+    @ViewBuilder private func elementVisual(_ id: String) -> some View {
+        switch id {
+        case "STICK": stick
+        case "DPAD": dpad
+        case "A": jumpButton
+        case "X": swingButton
+        case "B": faceButton("B")
+        case "Y": faceButton("Y")
+        case "Z": shieldButton("Z")
+        case "C": smallButton("C")
+        case "GUARD": roundAction("GUARD")
+        case "PLUS": pill("PLUS")
+        default: pill("MINUS")
+        }
+    }
+
+    private func displayName(_ id: String) -> String {
+        switch id {
+        case "A": return "A jump"
+        case "X": return "X swing"
+        case "B": return "B guard"
+        case "GUARD": return "GUARD"
+        case "STICK": return "Stick"
+        case "DPAD": return "D-pad"
+        case "PLUS": return "+ START"
+        case "MINUS": return "- select"
+        default: return id
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                stick.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? geo.size.width - 76 : 76,
-                              y: geo.size.height - 76)
-                buttons.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? 92 : geo.size.width - 92,
-                              y: geo.size.height - 82)
-                HStack(spacing: 10) {
-                    pill("MINUS")
-                    pill("PLUS")
-                    roundAction("GUARD").offset(y: -6)
+                if editing {
+                    Color(red: 0.05, green: 0.02, blue: 0.04)
+                        .opacity(0.94).ignoresSafeArea()
                 }
-                .position(x: geo.size.width / 2, y: 36)
-                dpad.scaleEffect(sizeScale)
-                    .position(x: leftHanded ? geo.size.width - 76 : 76,
-                              y: geo.size.height - 178)
+                let layout = effectiveLayout(geo.size)
+                ForEach(ids, id: \.self) { id in
+                    let item = layout[id]
+                        ?? TouchElementLayout(x: 0.5, y: 0.5, scale: 1)
+                    elementVisual(id)
+                        .scaleEffect(sizeScale * item.scale)
+                        .overlay {
+                            if editing {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(selected == id
+                                            ? paleGold
+                                            : Color.white.opacity(0.25),
+                                            lineWidth: selected == id
+                                                ? 2 : 1)
+                                    .frame(width: baseSize(id).width
+                                               * sizeScale * item.scale,
+                                           height: baseSize(id).height
+                                               * sizeScale * item.scale)
+                                Color.white.opacity(0.001)
+                                    .frame(width: max(baseSize(id).width, 48),
+                                           height: max(baseSize(id).height,
+                                                       48))
+                                    .contentShape(Rectangle())
+                                    .gesture(dragGesture(id, geo.size))
+                            }
+                        }
+                        .position(x: item.x * geo.size.width,
+                                  y: item.y * geo.size.height)
+                }
+                .opacity(editing ? draftOpacity : opacity)
+                if editing { editorChrome(geo.size) }
             }
-            .opacity(opacity)
+            .onAppear {
+                if editing {
+                    draft = storedLayout() ?? defaultLayout(geo.size)
+                    draftOpacity = opacity
+                    resetPending = false
+                }
+            }
         }
         .onDisappear {
             pressed.removeAll()
             stickOffset = .zero
             feed()
+        }
+    }
+
+    private func dragGesture(_ id: String, _ size: CGSize)
+        -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if dragID != id {
+                    dragID = id
+                    selected = id
+                    dragStart = draft[id]
+                    buzz()
+                }
+                guard let start = dragStart else { return }
+                let nx = start.x + Double(value.translation.width)
+                    / Double(size.width)
+                let ny = start.y + Double(value.translation.height)
+                    / Double(size.height)
+                draft[id] = TouchElementLayout(
+                    x: min(max(nx, 0.04), 0.96),
+                    y: min(max(ny, 0.06), 0.94),
+                    scale: start.scale)
+                resetPending = false
+            }
+            .onEnded { _ in dragID = nil; dragStart = nil }
+    }
+
+    private var selectedScale: Binding<Double> {
+        Binding(get: { draft[selected]?.scale ?? 1 },
+                set: { value in
+                    guard var item = draft[selected] else { return }
+                    item.scale = value
+                    draft[selected] = item
+                    resetPending = false
+                })
+    }
+
+    private func editorChrome(_ size: CGSize) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("Cancel") { onClose() }
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer()
+                Text("Edit controls")
+                    .font(.system(size: 16, weight: .bold,
+                                  design: .rounded))
+                    .foregroundColor(.white)
+                Spacer()
+                Button("Reset layout") {
+                    draft = defaultLayout(size)
+                    draftOpacity = 0.85
+                    resetPending = true
+                }
+                .foregroundColor(paleGold)
+                Button("Done") {
+                    opacity = draftOpacity
+                    if resetPending {
+                        savedLayout = ""
+                    } else if let data = try? JSONEncoder()
+                        .encode(draft),
+                        let text = String(data: data,
+                                          encoding: .utf8) {
+                        savedLayout = text
+                    }
+                    onClose()
+                }
+                .font(.system(size: 16, weight: .bold,
+                              design: .rounded))
+                .foregroundColor(paleGold)
+            }
+            .font(.system(size: 15, weight: .semibold,
+                          design: .rounded))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Color.black.opacity(0.55))
+            Spacer()
+            VStack(spacing: 8) {
+                Text("Drag any button, stick or D-pad. Selected: "
+                     + displayName(selected))
+                    .font(.system(size: 13, weight: .semibold,
+                                  design: .rounded))
+                    .foregroundColor(.white.opacity(0.85))
+                HStack(spacing: 12) {
+                    Text("Size").foregroundColor(.white.opacity(0.8))
+                        .frame(width: 52, alignment: .leading)
+                    Slider(value: selectedScale, in: 0.6...1.6)
+                        .tint(paleGold)
+                    Text(String(format: "%.0f%%",
+                                selectedScale.wrappedValue * 100))
+                        .foregroundColor(.white.opacity(0.8))
+                        .frame(width: 44)
+                }
+                HStack(spacing: 12) {
+                    Text("Opacity").foregroundColor(.white.opacity(0.8))
+                        .frame(width: 52, alignment: .leading)
+                    Slider(value: $draftOpacity, in: 0.2...1.0)
+                        .tint(paleGold)
+                    Text(String(format: "%.0f%%", draftOpacity * 100))
+                        .foregroundColor(.white.opacity(0.8))
+                        .frame(width: 44)
+                }
+            }
+            .font(.system(size: 13, weight: .semibold,
+                          design: .rounded))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(Color.black.opacity(0.55))
         }
     }
 
@@ -160,20 +395,6 @@ struct TouchControlsView: View {
             .scaleEffect(isPressed ? 0.93 : 1.0)
             .animation(.easeOut(duration: 0.08), value: isPressed)
             .gesture(pressGesture(label))
-    }
-
-    // MARK: - Face buttons A/B/X/Y + small Z (shield) / C
-
-    private var buttons: some View {
-        ZStack {
-            faceButton("Y").offset(y: -42)
-            swingButton.offset(x: -42)          // X = sword swing
-            faceButton("B").offset(x: 42)       // B = guard trigger
-            jumpButton.offset(y: 44)            // A = jump, prominent
-            smallButton("C").offset(x: 74, y: -20)   // near B
-            shieldButton("Z").offset(x: 74, y: 20)   // near B
-        }
-        .frame(width: 170, height: 130)
     }
 
     // A: prominent jump button (Wii Remote A jumps in Black Knight).
