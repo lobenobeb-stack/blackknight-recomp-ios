@@ -526,7 +526,10 @@ launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
 chk("Text(fpsText)" in launcher, "m70 FPS counter kept")
 chk(launcher.count("Text(bootProgress)") == 1,
     "m70 boot text only in pause About")
-print("static_check ok (m70)")
+hw=(root/"runtime/hw/hollywood.h").read_text()
+chk("ipc_pending_" in hw and "TickIpc" in hw, "m71 delayed IOS reply missing")
+chk("InstallBootInfo(true)" in (root/"runtime/kernel/runtime_session.h").read_text(), "m71 WiiNative boot order missing")
+print("static_check ok (m71)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

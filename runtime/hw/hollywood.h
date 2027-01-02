@@ -93,7 +93,7 @@ struct Hollywood {
     pi_ = InterruptController{};
     vi_vtr_ = 0; vi_line_ = 0;
     pe_token_ = 0; pe_token_status_ = false; pe_finish_status_ = false;
-    ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0;
+    ipc_msg_ = 0; ipc_ctrl_ = 0; ipc_arm_msg_ = 0; ipc_pending_.clear();
     hw_irq_flag_ = 0; hw_irq_mask_ = 0xFFFFFFFFu;
     dsp_mail_out_ = 0; dsp_mail_in_ = 0;
     dsp_out_queue_.clear();
@@ -153,6 +153,7 @@ struct Hollywood {
     // retrace/clock effectively stop, resume continues same poll.
     if (paused_.load())
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    TickIpc(1);
     bool ok = ReadInner(ea, v, width);
     if (ok) NoteRead(ea, v);
     return ok;
@@ -454,6 +455,7 @@ struct Hollywood {
     return true;
   }
   void BumpRetrace() {
+    TickIpc(4096);  // m71 IOS reply lands during retrace sleep
     vi_vtr_ = (vi_vtr_ + 1) & 0x1FFu;
     vi_line_ = (vi_line_ + 262) % 525;  // ~262.5 lines/field NTSC
     for (uint32_t off = 0x28; off <= 0x38; off += 4) {
@@ -503,6 +505,21 @@ struct Hollywood {
  private:
   static bool IsIpc(uint32_t ea) {
     return (ea & ~0xFFFu) == 0xCD800000u;  // m65 real base
+  }
+  struct IpcPending { uint32_t msg; int ticks; };
+  void TickIpc(int n) {
+    if (ipc_pending_.empty()) return;
+    for (auto& q : ipc_pending_) q.ticks -= n;
+    while (!ipc_pending_.empty() && ipc_pending_.front().ticks <= 0) {
+      uint32_t msg = ipc_pending_.front().msg;
+      ipc_pending_.pop_front();
+      int32_t result = on_ipc ? on_ipc(msg) : -106;
+      if (result < 0) stats.ipc_errors++;
+      ipc_arm_msg_ = msg;
+      ipc_ctrl_ |= 0x04u;  // Y1 reply
+      hw_irq_flag_ |= 1u << 30;
+    }
+    RefreshLevels();
   }
   uint32_t IpcRead(uint32_t off) const {
     switch (off) {
@@ -554,11 +571,17 @@ struct Hollywood {
     if (ipc_ctrl_ & 0x1u) {  // X1: request to IOS
       ipc_ctrl_ &= ~0x1u;
       stats.ipc_requests++;
-      int32_t result = on_ipc ? on_ipc(ipc_msg_) : -106;
-      if (result < 0) stats.ipc_errors++;
-      ipc_arm_msg_ = ipc_msg_;
-      ipc_ctrl_ |= 0x02u | 0x04u;  // Y2 ack + Y1 reply
-      hw_irq_flag_ |= 1u << 30;    // HW_PPCIRQFLAG IPC bit
+      // m71 WiiNative boot lesson (game_session.c, Gabe's code,
+      // frame-30000 interpreter): ack Y2 at the doorbell, reply
+      // Y1 ~0.1ms later (6075 TB ticks). Synchronous Y1+Y2 raced
+      // guest bookkeeping after the doorbell (callback register,
+      // clearing completion flag) -- completion dropped, guest
+      // polls flag forever, black screen. Queue service+reply;
+      // TickIpc delivers during MMIO polls / retrace sleep.
+      // KartPad/Qilin pattern: standalone data inside IPA, IOS
+      // HLE served locally, no ISO importer/emulator.
+      ipc_ctrl_ |= 0x02u;  // Y2 ack only
+      ipc_pending_.push_back({ipc_msg_, 512});
     }
     RefreshLevels();
   }
@@ -722,6 +745,7 @@ struct Hollywood {
   uint16_t pe_token_ = 0;
   bool pe_token_status_ = false, pe_finish_status_ = false;
   uint32_t ipc_msg_ = 0, ipc_ctrl_ = 0, ipc_arm_msg_ = 0;
+  std::deque<IpcPending> ipc_pending_;  // m71 delayed IOS reply
   uint32_t hw_irq_flag_ = 0, hw_irq_mask_ = 0xFFFFFFFFu;  // m65
   uint32_t dsp_mail_out_ = 0, dsp_mail_in_ = 0;
   std::deque<uint32_t> dsp_out_queue_;

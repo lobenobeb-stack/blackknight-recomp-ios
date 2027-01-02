@@ -66,7 +66,7 @@ int main(){
   assert(session.dol_loaded());
   assert(session.stats().dol_bytes_loaded==32);
   assert(session.stats().entry_pc==0x80003000);
-  assert(session.ctx().gpr[1]==0x817FFF00u);
+  assert(session.ctx().gpr[1]==0x817F0000u);  // m71 stack below FST/arena hi
   assert(GuestBase()!=nullptr);
   assert(session.RunFrame());
   assert(g_seen_word==0xDEADBEEFu);

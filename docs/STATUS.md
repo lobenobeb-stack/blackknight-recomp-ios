@@ -1,3 +1,12 @@
+# Status — 2027-01-01 (milestone 71: WiiNative/KartPad/Qilin boot)
+Honest: NOT playable yet. m71 copies WiiNative boot (lowmem
+before DOL, stack below FST, delayed IOS Y1 reply -- synchronous
+reply raced guest completion bookkeeping) + KartPad/Qilin
+standalone data-in-IPA/no-importer pattern (GPL-3 patterns only).
+Launcher/touch/pause/editor/FPS kept polished. ctest 51/51.
+Next: push, Codemagic, inject existing dylib, SideStore Play;
+pause About names next wall if still black.
+
 # Status — 2027-01-01 (milestone 70: restart crash + boot polls)
 
 Honest status: **NOT playable yet, no title/menu/first-level proof

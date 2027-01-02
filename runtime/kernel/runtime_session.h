@@ -126,6 +126,9 @@ class RuntimeSession {
     // hand arena base to generated functions, init guest stack.
     memory_.reset(new GuestMemory());
     if (!memory_->ok()) return BootStage::kDolLoadFailed;
+    // m71 WiiNative order: apploader low-MEM1 globals BEFORE DOL
+    // load so DOL sections win overlap (game_session.c).
+    InstallBootInfo(true);
     if (dol && dol_size) {
       DolLoadStats ds;
       dol_error_ = LoadDol(*memory_, dol, dol_size, ds);
@@ -221,7 +224,11 @@ class RuntimeSession {
     });
     table_ = &table; ctx_ = CpuContext{}; ctx_.pc = mod.entry_pc;
     stats_.entry_pc = mod.entry_pc;
-    ctx_.gpr[1] = 0x817FFF00u;  // MEM1 top stack (16B aligned-ish)
+    // m71 WiiNative: initial stack just below FST (= arena hi),
+    // not MEM1 top above FST/BI2.
+    uint32_t arena_hi = 0;
+    if (memory_) memory_->ld32(0x80000034u, arena_hi);
+    ctx_.gpr[1] = (arena_hi ? arena_hi : 0x817F0000u) & ~0xFu;
     ctx_.lr = 0;
     ctx_.msr = 0xB032u;  // EE|FP|ME|IR|DR|RI like boot ROM handoff
     ctx_.running = true; started_ = true;
@@ -648,7 +655,7 @@ class RuntimeSession {
     long n = wn_disc_fs_count_files(root.c_str());
     stats_.disc_files = n > 0 ? (uint64_t)n : 0;
   }
-  void InstallBootInfo() {
+  void InstallBootInfo(bool lowmem_only = false) {
     if (!memory_) return;
     // Boot handoff words, adapted from the public WiiBrew memory
     // map + Dolphin/BlackKnightRecomp boot patterns (GPL, credited
@@ -692,6 +699,7 @@ class RuntimeSession {
     memory_->st32(0x8000318Cu, 0u);           // disc launch, not NAND
     memory_->st32(0x80003190u, 0u);           // return code
     memory_->st32(0x80003194u, 0u);           // data partition type
+    if (lowmem_only) return;  // m71 FST/arena after DOL
     uint32_t fst_addr = 0, fst_size = 0;
     if (disc_open_) {
       size_t sz = 0; const uint8_t* fst = wn_disc_fs_fst(&disc_, &sz, nullptr);

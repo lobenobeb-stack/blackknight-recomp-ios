@@ -130,6 +130,7 @@ int main() {
   auto ipc = [&]() {
     mmio_write32(0xCD800000, REQ);
     mmio_write32(0xCD800004, 0x31);  // X1 + IY1 + IY2
+    for (int i=0;i<2000 && !(mmio_read32(0xCD800004)&0x04);i++) {}
     uint32_t r = 0; s.memory()->ld32(REQ + 4, r);
     mmio_write32(0xCD800004, 0x36);  // W1C Y1/Y2 + IY
     return (int32_t)r;

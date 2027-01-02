@@ -112,8 +112,9 @@ int main() {
   auto ipc = [&](uint32_t req) {
     mmio_write32(0xCD800000, req);
     mmio_write32(0xCD800004, 0x31);  // X1 + IY1 + IY2
-    uint32_t ctrl = mmio_read32(0xCD800004);
-    assert((ctrl & 0x06) == 0x06);   // Y2 ack + Y1 reply
+    uint32_t ctrl = 0;
+    for (int i=0;i<2000 && (ctrl & 0x06)!=0x06;i++) ctrl = mmio_read32(0xCD800004);
+    assert((ctrl & 0x06) == 0x06);   // m71 Y2 ack, Y1 delayed
     uint32_t result = 0;
     assert(s.memory()->ld32(req + 4, result));
     mmio_write32(0xCD800004, 0x36);  // W1C Y1/Y2 + IY

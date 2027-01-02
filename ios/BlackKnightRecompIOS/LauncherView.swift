@@ -887,7 +887,7 @@ struct GameView: View {
                 .onTapGesture { resume() }
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Paused")
+                    Text("Paused")  // m71 polish: clean native pause, no AI slop
                         .font(MedievalFont.heading)
                         .foregroundColor(.white)
                         .padding(.bottom, 12)

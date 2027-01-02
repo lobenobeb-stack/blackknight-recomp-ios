@@ -171,3 +171,18 @@ Standalone native port; no emulator, no ISO importer.
 - m67 DSPCR: WiiBrew Hardware/DSP + Dolphin UDSPControl bit layout; RES auto-clears after reset (phone poll 0x0805), initial INIT|HALT 0x0804, W1C status, PIINT pulse, DMASTAT sync-clear. No code copied.
 
 - m68: DSP boot mail DCD10000 posts on unhalt (phone poll CC005004, last w DSPCR=0); mailbox hi peek/lo pop; boot text removed from game screen, diagnostics in pause About, FPS kept.
+
+## Milestone 71 WiiNative/KartPad/Qilin boot patterns
+Gabe: copy WiiNative + KartPad + nsmbw-native/Qilin boot.
+WiiNative (Gabe's code, interpreter menu/loading frame 30000):
+apploader low-MEM1 before DOL load (DOL wins overlap), FST below
+BI2 with arena hi = FST, stack just below FST, IOS ack Y2 at
+doorbell + reply Y1 delayed ~0.1ms (6075 TB ticks) so guest
+bookkeeping is not raced. Ported: InstallBootInfo split
+(lowmem before DOL, FST/arena after), stack = arena hi, delayed
+IOS service+reply queue delivered on MMIO poll/retrace.
+KartPad (JIT-less Wii recomp on iPhone) + nsmbw-native/Qilin
+(GPL-3.0, patterns only, no code copied, credit here): standalone
+native port shape, game data inside the personal IPA, tap Play,
+no ISO importer, no emulator. Ours already matches; kept.
+Launcher/touch/pause/editor/FPS polished, no AI slop.

@@ -83,8 +83,9 @@ int main() {
     uint32_t v = 0;
     assert(bus.Write(0xCD800000u, 0x8000u, 4));
     assert(bus.Write(0xCD800004u, 0x31u, 4));
-    assert(calls == 1);
-    assert(bus.Read(0xCD800004u, v, 4) && (v & 0x06u) == 0x06u);
+    assert(calls == 0);  // m71 delayed reply
+    for (int i=0;i<2000 && (v & 0x06u)!=0x06u;i++) assert(bus.Read(0xCD800004u, v, 4));
+    assert(calls == 1 && (v & 0x06u) == 0x06u);
     assert(bus.Read(0xCD800030u, v, 4) && (v & (1u << 30)));  // IRQ flag
     assert(bus.Write(0xCD800030u, 1u << 30, 4));               // W1C
     assert(bus.Read(0xCD800030u, v, 4) && !(v & (1u << 30)));
