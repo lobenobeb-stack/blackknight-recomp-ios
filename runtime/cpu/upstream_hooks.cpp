@@ -289,48 +289,136 @@ void TickGuestClock(PPCContext* ctx, uint8_t* base) {
   }
 }
 }  // namespace bkr
+// m74 handler resolution. iPhone m73: PI cause 0x4000 mask
+// 0x40f8, HW flag/mask bit30, MSR 0x9032 (EE set), IRQchk
+// 4.1B, IRQ delivered 0. Pending+EE were true, so delivery
+// itself failed: the only lookup was the exact vector
+// 0x80000500, but that is a low-MEM1 stub the SDK installs at
+// runtime (below DOL text) -- no recompiled function is
+// registered there, and the no-handler path cleared pending
+// forever despite the level staying asserted. Resolution
+// order now: exact vector, SDK exception-handler table at
+// 0x80003000 (WiiBrew Revolution OS: handler array, external
+// id 4, decrementer id 8), then a branch target scanned from
+// the guest vector stub itself.
+static PPCFunc ResolveIrqHandler(uint8_t* base, uint32_t vector,
+                                 uint32_t exc_id, uint32_t& out_pc) {
+  out_pc = 0;
+  if (PPCFunc f = ppc_lookup(vector)) { out_pc = vector; return f; }
+  if (PPCFunc f = ppc_lookup(vector & 0x7FFFFFFFu)) {
+    out_pc = vector & 0x7FFFFFFFu; return f;
+  }
+  if (!base) return nullptr;
+  uint32_t table = ld32n(base, 0x80003000u + 4 * exc_id);
+  if (table && ppc_lookup(table)) { out_pc = table; return ppc_lookup(table); }
+  // Scan the 0x100-byte vector stub for a branch / lis-ori-mtctr
+  // target that is a recompiled function.
+  uint32_t reg[32] = {};
+  for (uint32_t off = 0; off < 0x100; off += 4) {
+    uint32_t w = ld32n(base, vector + off);
+    uint32_t op = w >> 26;
+    if (op == 18 && !(w & 1u)) {  // b/ba, not bl
+      int32_t imm = (int32_t)(w & 0x03FFFFFCu);
+      if (imm & 0x02000000) imm -= 0x04000000;
+      uint32_t t = (w & 2u) ? (uint32_t)imm : vector + off + (uint32_t)imm;
+      if (ppc_lookup(t)) { out_pc = t; return ppc_lookup(t); }
+    } else if (op == 15 && ((w >> 16) & 31) == 0) {  // lis rD
+      reg[(w >> 21) & 31] = w << 16;
+    } else if (op == 24 || op == 14) {  // ori/addi rA,rS,imm
+      uint32_t rs = (w >> 21) & 31, ra = (w >> 16) & 31;
+      uint32_t v = reg[rs] + (op == 24 ? (w & 0xFFFFu)
+                                        : (uint32_t)(int32_t)(int16_t)w);
+      reg[ra] = v;
+      if (ppc_lookup(v)) { out_pc = v; return ppc_lookup(v); }
+    }
+  }
+  if (table) out_pc = table;  // diagnostics: table entry, uncovered
+  return nullptr;
+}
+// m74: the vector stub saves essential regs into the current
+// OSContext before branching to the SDK handler; skipping the
+// stub must do the same or the handler reads stale context.
+// Layout: gpr 0x00, cr 0x80, lr 0x84, ctr 0x88, xer 0x8C,
+// srr0 0x198, srr1 0x19C, state 0x1A2 (bit1 = GPRs saved).
+static uint32_t SaveExceptionContext(PPCContext& ctx, uint8_t* base) {
+  if (!base) return 0;
+  uint32_t addr = ld32n(base, 0x800000D8u);  // current ctx (translated)
+  if (!addr || (addr & 3u) || bkr::CanonAddr(addr) == UINT32_MAX)
+    addr = ld32n(base, 0x800000C0u);         // current ctx (real mode)
+  if (!addr || (addr & 3u) || bkr::CanonAddr(addr) == UINT32_MAX)
+    return 0;
+  if (addr < 0x80000000u) addr |= 0x80000000u;
+  for (int i = 0; i < 32; i++) st32n(base, addr + 4 * i, ctx.r[i]);
+  st32n(base, addr + 0x80, ppc_get_cr(ctx));
+  st32n(base, addr + 0x84, ctx.lr);
+  st32n(base, addr + 0x88, ctx.ctr);
+  st32n(base, addr + 0x8C, ppc_get_xer(ctx));
+  st32n(base, addr + 0x198, ctx.srr0);
+  st32n(base, addr + 0x19C, ctx.srr1);
+  uint32_t state = ld32n(base, addr + 0x1A0);
+  st32n(base, addr + 0x1A0, state | 0x00020000u);
+  return addr;
+}
 extern "C" __attribute__((visibility("default"), used)) void ppc_check_irq(PPCContext& ctx, uint8_t* base) {
   CheckGuestStop();  // m70: loop backedges are stop points
   g_diag.irq_checks++;
   g_diag.last_msr = ctx.msr;
   bool dec = g_dec_armed && (int64_t)(HostTb() - g_dec_deadline) >= 0;
-  // m65: PPC_CHECK_IRQ is now unconditional at loop backedges;
-  // throttle the wall-clock check so tight loops stay cheap.
-  // IRQ-pending/decrementer paths never wait for the throttle.
+  // m74: refresh pending from the device level every check.
+  // on_irq is edge wiring; if it was ever missed/cleared while
+  // PI/HW levels stayed asserted (m73 photo), pending must
+  // still assert here instead of stranding a sleeping guest.
+  if (!g_ppcIrqPending && bkr::g_irq_level && bkr::g_irq_level())
+    g_ppcIrqPending = 1;
+  g_diag.irq_pending_flag = g_ppcIrqPending;
   static thread_local uint32_t throttle = 0;
   if (g_ppcIrqPending || dec || ((++throttle & 0xFFFu) == 0))
     bkr::TickGuestClock(&ctx, base);
   if (!(g_ppcIrqPending || dec) || !(ctx.msr & 0x8000u) || g_in_irq)
     return;
-  // Deliver into the guest external-interrupt vector (0x80000500;
-  // decrementer 0x80000900) when the recompiled handler exists.
-  // Before m37 pending was simply cleared + counted, so VI/DI/PE
-  // interrupt handlers never ran and thread waits never woke.
-  uint32_t vector = dec && !g_ppcIrqPending ? 0x80000900u : 0x80000500u;
-  PPCFunc handler = ppc_lookup(vector);
-  if (!handler) handler = ppc_lookup(vector & 0x7FFFFFFFu);
-  g_ppcIrqPending = 0;
-  if (dec) g_dec_armed = false;
+  bool ext = g_ppcIrqPending != 0;
+  uint32_t vector = ext ? 0x80000500u : 0x80000900u;
+  uint32_t exc_id = ext ? 4u : 8u;
+  uint32_t handler_pc = 0;
+  PPCFunc handler = ResolveIrqHandler(base, vector, exc_id, handler_pc);
+  g_diag.last_irq_handler = handler_pc;
   if (!handler) {
-    g_diag.irq_no_handler++;
-    g_diag.ovr_unimplemented++;
+    // m74: do NOT clear pending. The level is still asserted;
+    // clearing it stranded the guest polling a completion flag
+    // for billions of checks (m73). Throttle the retry/count
+    // so a not-yet-installed handler table is re-read later
+    // without burning the loop on lookups.
+    static thread_local uint64_t last_no_handler_check = 0;
+    if (g_diag.irq_checks - last_no_handler_check >= (1u << 20) ||
+        last_no_handler_check == 0) {
+      last_no_handler_check = g_diag.irq_checks;
+      g_diag.irq_no_handler++;
+      g_diag.ovr_unimplemented++;
+    }
     return;
   }
+  g_ppcIrqPending = 0;
+  if (dec && !ext) g_dec_armed = false;
   uint32_t saved_lr = ctx.lr, saved_msr = ctx.msr;
+  uint32_t saved_r3 = ctx.r[3], saved_r4 = ctx.r[4];
   ctx.srr0 = ctx.lr;             // return address approximation:
   ctx.srr1 = ctx.msr;            // generated code has no guest PC
+  uint32_t osctx = SaveExceptionContext(ctx, base);
+  ctx.r[3] = exc_id;             // SDK handler(exception, context)
+  ctx.r[4] = osctx;
   ctx.msr &= ~0x8000u;           // EE off inside handler
   g_in_irq = true;
   handler(ctx, base);
   g_in_irq = false;
   ctx.lr = saved_lr;
   ctx.msr = saved_msr;
+  ctx.r[3] = saved_r3;
+  ctx.r[4] = saved_r4;
   g_diag.irq_delivered++;
-  // m73 level-triggered re-pend: if the device line is still
-  // asserted (handler acked PI but not HW flag, or vice versa)
-  // the external interrupt must re-fire, not vanish. Clearing
-  // pending unconditionally lost wakeups for sleeping threads.
+  // m73 level-triggered re-pend (kept): still-asserted device
+  // line must re-fire, not vanish.
   if (bkr::g_irq_level && bkr::g_irq_level()) g_ppcIrqPending = 1;
+  g_diag.irq_pending_flag = g_ppcIrqPending;
 }
 // MMIO: width-aware bus seam (m37). 8/16-bit accesses go to the
 // bus as lanes; the old RMW form emitted 4 FIFO bytes for every

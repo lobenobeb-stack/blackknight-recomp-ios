@@ -608,7 +608,7 @@ NSString* StageName(bkr::BootStage s) {
        "poll 0x%08x x%llu \u00b7 last r 0x%08x=0x%08x "
        "\u00b7 last w 0x%08x=0x%08x"
        "\nPI cause 0x%x mask 0x%x \u00b7 HW flag 0x%x mask 0x%x "
-       "\u00b7 MSR 0x%x \u00b7 IRQchk %llu",
+       "\u00b7 MSR 0x%x \u00b7 IRQchk %llu pend %u noH %llu hdlr 0x%08x",
       (unsigned long long)st.entry_started,
       (unsigned long long)st.entry_returned,
       (unsigned long long)st.frames,
@@ -631,7 +631,9 @@ NSString* StageName(bkr::BootStage s) {
       p.session->hollywood_stats().last_write_value,
       p.session->pi_cause(), p.session->pi_mask(),
       p.session->hw_irq_flag(), p.session->hw_irq_mask(),
-      hd.last_msr, (unsigned long long)hd.irq_checks];
+      hd.last_msr, (unsigned long long)hd.irq_checks,
+      hd.irq_pending_flag, (unsigned long long)hd.irq_no_handler,
+      hd.last_irq_handler];
 }
 + (NSString *)shaderWarmupSummary {
   // m66: real counts from renderer Init warm-up (present/copy

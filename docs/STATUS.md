@@ -1,3 +1,20 @@
+# Status — 2027-01-02 (milestone 74: IRQ delivery + touch feed)
+Honest: NOT playable yet. m73 iPhone: black, IPC1 disc0 IRQ
+delivered 0, PI cause 0x4000 mask 0x40f8, HW flag/mask
+0x40000000, MSR 0x9032, IRQchk 4.1B. Pending+EE true but
+handler never delivered: exact-vector lookup 0x80000500 is a
+runtime-installed low-MEM stub, not a recompiled function,
+and no-handler cleared pending forever. m74: level refresh in
+ppc_check_irq, handler resolved via SDK exception table
+0x80003000[id] / vector stub branch scan, OSContext saved
+like the stub, handler(exception, context), pending retained
+when no handler (throttled retry), About shows pend/noH/hdlr.
+Touch feed verified in test_milestone74 (A/X-swing/B/GUARD/
+Z/C/plus/minus/dpad/stick/latch). ctest 54/54. Next: push,
+Codemagic, inject existing dylib (no dylib rebuild),
+SideStore Play; disc/IPC numbers should move, pause About
+names next wall if still black.
+
 # Status — 2027-01-01 (milestone 72: Hollywood IPC alias)
 Honest: NOT playable yet. m71b iPhone: black, entry1/0 disc0
 IPC0 MMIO r52/w61 IRQ0 retrace935, last w CD000004=1 last r

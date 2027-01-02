@@ -41,6 +41,8 @@ struct HookDiagnostics {
   uint64_t kpad_reads = 0, sampling_callbacks_fired = 0;
   uint64_t context_switches = 0, context_creates = 0;
   uint64_t irq_no_handler = 0, retrace_clock_ticks = 0;
+  uint32_t last_irq_handler = 0;  // m74 resolved handler PC
+  uint32_t irq_pending_flag = 0;  // m74 g_ppcIrqPending snapshot
 };
 const HookDiagnostics& GetHookDiagnostics();
 void ResetHookDiagnostics();

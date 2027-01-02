@@ -547,7 +547,11 @@ chk("0xCC000000u | b" in hw, "m72 legacy blocks must be CC only")
 chk("page == 0xCD000000u || page == 0xCD800000u" in hw,
     "m72 IsIpc must accept both Hollywood bases")
 chk("hw_irq_flag_ & hw_irq_mask_" in hw, "m73 HW IRQ must drive pending")
-print("static_check ok (m73)")
+chk("0x80003000" in hooks and "ResolveIrqHandler" in hooks,
+    "m74 IRQ handler must resolve via SDK exception table")
+chk("SaveExceptionContext" in hooks,
+    "m74 IRQ delivery must save OSContext like vector stub")
+print("static_check ok (m74)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
