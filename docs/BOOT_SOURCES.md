@@ -160,3 +160,10 @@ re-attach + drawable size, real-count boot overlay until first
 presented frame. SWING/GUARD are proper round buttons (same
 dark-glass style, sword/shield only). Codemagic rebuild needed
 (Swift/bridge/renderer); dylib rebuild needed (shim macro).
+
+## Milestone 66 early-poll completion
+Dolphin EXI/SI/DSP device-model behaviour and WiiBrew Hollywood
+register documentation (patterns only, no code copied) informed:
+EXI CR TSTART completion + CSR TCINT W1C, SI COMCSR TCINT, DSPCR
+RES boot mail DCD10000, HW_AHBPROT/GPIO/RESETS store+readback.
+Standalone native port; no emulator, no ISO importer.

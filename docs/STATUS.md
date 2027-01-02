@@ -826,3 +826,33 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 - Still not playable / no boot proof: Codemagic IPA placeholder;
   route (b) dylib build on Gabe's PC or private Mac route, then
   inject + SideStore first-level proof, remains the gate.
+
+## Milestone 66 (early-poll black screen + NX controls + pause menu)
+- Phone 2027-01-01 18:53 EST: entry 1/0, frames/draws/FIFO/
+  copies/presents/disc/IPC 0, MMIO r290936288/w16, IRQ 0,
+  retrace 271. Guest spun polling before GX/disc/IPC.
+- Root-cause class fixed (no init skipped): EXI TSTART/TCINT
+  (SRAM/RTC DMA completes, zeros = SDK defaults, no fake device
+  ID), SI SICOMCSR TSTART/TCINT+W1C (no GC pad, type 0), DSPCR
+  RES release queues ROM boot mail DCD10000, Hollywood HW regs
+  (GPIO/clocks/resets) store+read back (AHBPROT full access,
+  RESETS self-clear), ARAM DMA busy bit clears, DICVR cover
+  closed, PI SI/EXI levels. Poll instrumentation: boot overlay
+  now names top polled register + last read/write addr/value.
+- Controls: one set only (one stick/dpad/A/B/X/Y/Z/C/SWING/
+  GUARD/+/-/pause), small NX native-port translucent style,
+  medieval tint only (blue A, crimson B/SWING, steel GUARD/Z
+  shield, cyan stick knob, thin gold rim). Boot overlay moved
+  below top row so it no longer covers SWING/+/GUARD.
+- Pause button opens pause menu: Resume/Controls/Graphics/
+  Audio/Display/Save/Quit, wired to launcher AppStorage.
+  Controls/volume live; graphics/display next Play (stated).
+  Save section lists real Documents saves. Play shows Building
+  shaders state; warm-up pipeline count shown while booting.
+- Tests: ctest 47/47 (new test_milestone66), static_check,
+  test_tools. Shell/runtime change: Codemagic rebuild needed.
+  No generated-code header change: dylib rebuild NOT needed,
+  reuse existing BlackKnightGenerated.dylib + re-inject.
+- Still not boot-proven/playable until iPhone title/menu/first
+  level verified. If still black, overlay poll line names the
+  exact register.

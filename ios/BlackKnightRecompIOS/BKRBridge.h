@@ -27,6 +27,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)playDetailSummary;
 // m65 real-count boot progress; empty once first frame presents.
 + (NSString *)bootProgressSummary;
+// m66 real shader warm-up state for Play loading screen.
++ (NSString *)shaderWarmupSummary;
+// m66 pause-menu save section: real Documents save listing.
++ (NSString *)saveSummary;
 + (BOOL)tickPlayFrame;
 // m36 DolphiniOS-pattern shell: pause on background/interruption,
 // thermal quality cap for next Play (patterns only, no JIT/importer).
@@ -35,6 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)stopPlay;
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
             swing:(BOOL)swing guard:(BOOL)guard
+                z:(BOOL)z c:(BOOL)c
              plus:(BOOL)plus minus:(BOOL)minus
                up:(BOOL)up down:(BOOL)down
              left:(BOOL)left right:(BOOL)right

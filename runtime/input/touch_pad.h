@@ -18,6 +18,7 @@ struct TouchInput {
   bool dpad_up = false, dpad_down = false, dpad_left = false, dpad_right = false;
   bool swing = false;   // edge-triggered by caller (button press)
   bool guard = false;   // held -> B (block) by default mapping
+  bool z = false, c = false;  // m66 explicit Nunchuk Z/C buttons
   float stick_x = 0, stick_y = 0;  // -1..1, y up
 };
 
@@ -32,7 +33,8 @@ inline PadState TouchToPad(const TouchInput& t, MotionSynth& motion) {
   p.connected = true;
   if (t.a) p.buttons |= kBtnA;
   if (t.b || t.guard) p.buttons |= kBtnB;
-  if (t.guard) p.nunchuk_z = true;  // guard is Nunchuk Z in-game
+  if (t.guard || t.z) p.nunchuk_z = true;  // guard/Z = Nunchuk Z
+  if (t.c) p.nunchuk_c = true;
   if (t.x) p.buttons |= kBtn1;
   if (t.y) p.buttons |= kBtn2;
   if (t.plus) p.buttons |= kBtnPlus;

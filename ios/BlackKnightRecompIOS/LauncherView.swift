@@ -95,11 +95,20 @@ struct LauncherView: View {
             ZStack {
                 background(width: geo.size.width, height: geo.size.height)
                 if playing {
-                    GameView(opacity: touchOpacity,
-                             leftHanded: leftHanded,
-                             showFps: showFps, haptics: haptics,
-                             touchSize: touchSize,
-                             backgroundImage: backgroundImage) {
+                    GameView(opacity: $touchOpacity,
+                             leftHanded: $leftHanded,
+                             showFps: $showFps, haptics: $haptics,
+                             touchSize: $touchSize, volume: $volume,
+                             internalScale: $internalScale,
+                             fpsMode: $fpsMode, widescreen: $widescreen,
+                             anisotropy: $anisotropy,
+                             textureFilter: $textureFilter,
+                             mipCap: $mipCap,
+                             presentFilter: $presentFilter,
+                             thermalGuard: $thermalGuard,
+                             audioBufferMs: $audioBufferMs,
+                             backgroundImage: backgroundImage,
+                             onApplySettings: { startPlaySettingsOnly() }) {
                         BKRBridge.stopPlay()
                         playing = false
                     }
@@ -197,6 +206,19 @@ struct LauncherView: View {
         case .controls: controlsTab
         case .settings: settingsTab
         }
+    }
+
+    private func startPlaySettingsOnly() {
+        BKRBridge.configurePlay(withScale: internalScale,
+                                native60: fpsMode == "native60",
+                                widescreen: widescreen,
+                                volume: volume,
+                                anisotropy: anisotropy,
+                                textureFilter: textureFilter,
+                                mipCap: mipCap,
+                                presentFilter: presentFilter,
+                                thermalGuard: thermalGuard,
+                                audioBufferMs: audioBufferMs)
     }
 
     private func startPlay() {
@@ -586,39 +608,54 @@ struct LauncherView: View {
     }
 }
 
-// Play surface: Metal view + touchscreen overlay + pause/back. When
-// the session cannot boot (placeholder build, missing data), one
-// quiet card says so plainly instead of a fake game screen.
+// Play surface (m66): Metal view + custom medieval touchscreen +
+// pause menu with sections (Resume/Controls/Graphics/Audio/
+// Display/Save/Quit) wired to the same AppStorage settings as the
+// launcher. Controls/volume apply live; graphics/display apply on
+// next Play (EFB realloc) and the menu says so plainly. Shader
+// warm-up runs in renderer Init during session Start, before the
+// guest entry runs; its real pipeline count is shown while booting.
 struct GameView: View {
-    var opacity: Double
-    var leftHanded: Bool
-    var showFps: Bool = false
-    var haptics: Bool = true
-    var touchSize: Double = 1.0
-    // Supplied artwork for the boot-blocked screen (m45: Gabe's
-    // iPhone photo showed a solid red screen, no artwork).
+    @Binding var opacity: Double
+    @Binding var leftHanded: Bool
+    @Binding var showFps: Bool
+    @Binding var haptics: Bool
+    @Binding var touchSize: Double
+    @Binding var volume: Double
+    @Binding var internalScale: Int
+    @Binding var fpsMode: String
+    @Binding var widescreen: Bool
+    @Binding var anisotropy: Int
+    @Binding var textureFilter: Int
+    @Binding var mipCap: Int
+    @Binding var presentFilter: Int
+    @Binding var thermalGuard: Int
+    @Binding var audioBufferMs: Int
     var backgroundImage: UIImage? = nil
+    var onApplySettings: () -> Void = {}
     var onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var stage = "starting…"
     @State private var detail = ""
-    @State private var bootProgress = ""  // m65 real counts
+    @State private var bootProgress = ""
+    @State private var warmupText = ""
+    @State private var pausedMenu = false
+    @State private var section = "Resume"
+    @State private var saveText = ""
     private let padTimer = Timer.publish(every: 1.0 / 60.0,
                                          on: .main, in: .common).autoconnect()
     private let ink = Color(red: 0.07, green: 0.03, blue: 0.05)
     private let crimson = Color(red: 0.62, green: 0.08, blue: 0.14)
+    private let gold = Color(red: 0.78, green: 0.60, blue: 0.24)
     private let paleGold = Color(red: 0.96, green: 0.85, blue: 0.55)
+    private let sections = ["Resume", "Controls", "Graphics",
+                            "Audio", "Display", "Save", "Quit"]
 
     private var bootBlocked: Bool {
         stage != "guest running" && stage != "starting…"
     }
 
-    // One plain line when boot is blocked. The full diagnostics
-    // detail string stays internal (FPS token only).
     private var blockedMessage: String {
-        // m46: one plain line naming the actual gate (missing
-        // game code file vs unloadable vs mismatched), matching
-        // the bridge detail instead of one vague placeholder line.
         if stage.contains("couldn't load") {
             return detail.isEmpty
                 ? "The game code file couldn't load. Rebuild it "
@@ -631,7 +668,6 @@ struct GameView: View {
     }
 
     private var fpsText: String? {
-        // detail starts "NN fps (present NN), ..." when running.
         guard let head = detail.split(separator: " ").first,
               let fps = Int(head), detail.contains("fps")
         else { return nil }
@@ -639,14 +675,15 @@ struct GameView: View {
     }
 
     private func pollController() {
-        // 60Hz poll, but only publish @State on change so SwiftUI
-        // does not re-render the whole Play surface every frame.
         let newStage = BKRBridge.playStatusSummary()
         if newStage != stage { stage = newStage }
         let newDetail = BKRBridge.playDetailSummary()
         if newDetail != detail { detail = newDetail }
         let newBoot = BKRBridge.bootProgressSummary()
         if newBoot != bootProgress { bootProgress = newBoot }
+        if warmupText.isEmpty && stage == "guest running" {
+            warmupText = BKRBridge.shaderWarmupSummary()
+        }
         guard let pad = GCController.current?.extendedGamepad else {
             BKRBridge.setControllerConnected(false, a: false, b: false,
                 x: false, y: false, leftShoulder: false,
@@ -673,12 +710,21 @@ struct GameView: View {
             rightY: Double(pad.rightThumbstick.yAxis.value))
     }
 
+    private func openPause() {
+        pausedMenu = true
+        section = "Resume"
+        saveText = BKRBridge.saveSummary()
+        BKRBridge.setPlayPaused(true)
+    }
+    private func resume() {
+        pausedMenu = false
+        BKRBridge.setPlayPaused(scenePhase != .active)
+    }
+
     var body: some View {
         ZStack {
             GameMetalView().ignoresSafeArea()
             if bootBlocked, let bg = backgroundImage {
-                // Gabe's supplied artwork behind a dark scrim, same
-                // calm ground as the launcher -- not solid red.
                 Image(uiImage: bg).resizable().scaledToFill()
                     .ignoresSafeArea()
                 LinearGradient(
@@ -687,11 +733,27 @@ struct GameView: View {
                     startPoint: .leading, endPoint: .trailing)
                     .ignoresSafeArea()
             }
-            if !bootBlocked {
+            if !bootBlocked && !pausedMenu {
                 TouchControlsView(opacity: opacity,
                                   leftHanded: leftHanded,
                                   haptics: haptics,
                                   sizeScale: touchSize)
+            }
+            if stage == "starting…" {
+                VStack(spacing: 10) {
+                    ProgressView().tint(paleGold)
+                    Text("Building shaders…")
+                        .font(MedievalFont.bodyStrong)
+                        .foregroundColor(.white)
+                    Text("Compiling Metal pipelines, then the game starts.")
+                        .font(MedievalFont.caption)
+                        .foregroundColor(.white.opacity(0.7))
+                }
+                .padding(24)
+                .background(ink.opacity(0.92))
+                .cornerRadius(18)
+                .overlay(RoundedRectangle(cornerRadius: 18)
+                    .stroke(gold.opacity(0.5), lineWidth: 1))
             }
             if bootBlocked {
                 VStack(spacing: 0) {
@@ -728,30 +790,38 @@ struct GameView: View {
                 .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
                 .padding(24)
             }
-            if !bootBlocked {
+            if !bootBlocked && !pausedMenu {
                 VStack {
-                    HStack {
-                        Button { onExit() } label: {
+                    HStack(alignment: .top) {
+                        Button { openPause() } label: {
                             Image(systemName: "pause.fill")
                                 .font(MedievalFont.bodyStrong)
-                                .foregroundColor(.white)
+                                .foregroundColor(paleGold)
                                 .padding(10)
-                                .background(Color.black.opacity(0.4))
+                                .background(Color.black.opacity(0.45))
                                 .clipShape(Circle())
+                                .overlay(Circle().stroke(
+                                    gold.opacity(0.6), lineWidth: 1))
                         }
-                        .accessibilityLabel("Back to launcher")
+                        .accessibilityLabel("Pause menu")
                         Spacer()
                         if !bootProgress.isEmpty {
-                            // m65 plain boot progress (real counts,
-                            // vanishes at first presented frame).
-                            Text(bootProgress)
-                                .font(MedievalFont.counter)
-                                .foregroundColor(.white.opacity(0.85))
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.black.opacity(0.45))
-                                .cornerRadius(10)
+                            VStack(spacing: 4) {
+                                Text(bootProgress)
+                                    .font(MedievalFont.counter)
+                                    .foregroundColor(.white.opacity(0.9))
+                                    .multilineTextAlignment(.center)
+                                if !warmupText.isEmpty {
+                                    Text(warmupText)
+                                        .font(MedievalFont.counter)
+                                        .foregroundColor(paleGold.opacity(0.9))
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.5))
+                            .cornerRadius(10)
+                            .padding(.top, 58)
                             Spacer()
                         }
                         if showFps, let fpsText {
@@ -767,6 +837,9 @@ struct GameView: View {
                 }
                 .padding()
             }
+            if pausedMenu {
+                pauseMenu
+            }
         }
         .onAppear {
             stage = BKRBridge.playStatusSummary()
@@ -775,9 +848,185 @@ struct GameView: View {
         }
         .onReceive(padTimer) { _ in pollController() }
         .onChange(of: scenePhase) { phase in
-            // m36: background/inactive pauses the guest (last XFB
-            // stays on screen); active resumes without a time jump.
-            BKRBridge.setPlayPaused(phase != .active)
+            BKRBridge.setPlayPaused(phase != .active || pausedMenu)
         }
+    }
+
+    // MARK: - Pause menu
+
+    private var pauseMenu: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+                .onTapGesture { resume() }
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Paused")
+                        .font(MedievalFont.heading)
+                        .foregroundColor(.white)
+                        .padding(.bottom, 12)
+                    ForEach(sections, id: \.self) { name in
+                        Button {
+                            if name == "Resume" { resume() }
+                            else if name == "Quit" { onExit() }
+                            else {
+                                section = name
+                                if name == "Save" {
+                                    saveText = BKRBridge.saveSummary()
+                                }
+                            }
+                        } label: {
+                            Text(name)
+                                .font(MedievalFont.label)
+                                .foregroundColor(
+                                    name == "Quit" ? Color(red: 1, green: 0.55, blue: 0.55)
+                                    : section == name ? paleGold
+                                    : .white.opacity(0.85))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 9)
+                                .padding(.horizontal, 12)
+                                .background(section == name
+                                            ? crimson.opacity(0.45)
+                                            : Color.white.opacity(0.05))
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+                .frame(width: 150)
+                .padding(18)
+                Rectangle().fill(Color.white.opacity(0.09))
+                    .frame(width: 1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(section)
+                            .font(MedievalFont.heading)
+                            .foregroundColor(.white)
+                            .padding(.bottom, 8)
+                        sectionContent
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: 660, maxHeight: 430)
+            .background(ink.opacity(0.97))
+            .cornerRadius(20)
+            .overlay(RoundedRectangle(cornerRadius: 20)
+                .stroke(gold.opacity(0.45), lineWidth: 1))
+            .shadow(color: .black.opacity(0.55), radius: 24, y: 10)
+            .padding(20)
+        }
+    }
+
+    @ViewBuilder private var sectionContent: some View {
+        switch section {
+        case "Controls":
+            sliderRow("Button opacity", $opacity, 0.3...1.0)
+            sliderRow("Button size", $touchSize, 0.8...1.3)
+            togRow("Left-handed", $leftHanded)
+            togRow("Haptics", $haptics)
+            note("Applies right away. SWING is a sword swing, GUARD/Z blocks, C is Nunchuk C, + is START.")
+        case "Graphics":
+            segRow("Resolution", $internalScale,
+                   [("1x", 1), ("2x", 2), ("3x", 3)])
+            segRow("Anisotropy", $anisotropy,
+                   [("1x", 1), ("4x", 4), ("8x", 8), ("16x", 16)])
+            segRow("Texture filter", $textureFilter,
+                   [("Game", 0), ("Sharp", 1)])
+            segRow("Mip cap", $mipCap,
+                   [("Full", 0), ("Half", 2), ("Low", 4)])
+            segRow("Present filter", $presentFilter,
+                   [("Smooth", 0), ("Sharp", 1)])
+            segRow("Heat guard", $thermalGuard,
+                   [("Off", 0), ("Balanced", 1), ("Strict", 2)])
+            note("Graphics apply next time you tap Play, so the framebuffer can rebuild cleanly.")
+        case "Audio":
+            sliderRow("Volume", $volume, 0...1.0)
+                .onChange(of: volume) { _ in onApplySettings() }
+            segRow("Audio buffer", $audioBufferMs,
+                   [("25 ms", 25), ("50 ms", 50), ("100 ms", 100)])
+                .onChange(of: audioBufferMs) { _ in onApplySettings() }
+            note("Volume and buffer apply right away.")
+        case "Display":
+            segRow("Frame rate", $fpsMode,
+                   [("Original 30", "original30"),
+                    ("Native 60", "native60")])
+            togRow("Widescreen", $widescreen)
+            togRow("Show FPS", $showFps)
+            note("Frame rate and widescreen apply next Play. Show FPS applies right away.")
+        case "Save":
+            Text(saveText.isEmpty ? BKRBridge.saveSummary() : saveText)
+                .font(MedievalFont.body)
+                .foregroundColor(.white.opacity(0.85))
+            Button("Refresh") { saveText = BKRBridge.saveSummary() }
+                .font(MedievalFont.label)
+                .foregroundColor(paleGold)
+                .padding(.top, 10)
+            note("Saves live in the app Documents folder and are written by the game itself. Deleting the app deletes saves.")
+        default:
+            Button("Resume game") { resume() }
+                .font(MedievalFont.label)
+                .foregroundColor(.white)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 26)
+                .background(crimson)
+                .cornerRadius(12)
+            note("Pick a section on the left. Quit returns to the launcher.")
+        }
+    }
+
+    private func row<Content: View>(_ label: String,
+            @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 14) {
+            Text(label).font(MedievalFont.label)
+                .foregroundColor(.white)
+                .frame(width: 132, alignment: .leading)
+            Spacer()
+            content()
+        }
+        .padding(.vertical, 9)
+    }
+
+    private func segRow<T: Hashable>(_ label: String,
+            _ sel: Binding<T>, _ opts: [(String, T)]) -> some View {
+        row(label) {
+            HStack(spacing: 6) {
+                ForEach(opts, id: \.1) { text, value in
+                    Button(text) { sel.wrappedValue = value }
+                        .font(MedievalFont.captionStrong)
+                        .foregroundColor(sel.wrappedValue == value
+                                         ? ink : .white.opacity(0.8))
+                        .padding(.vertical, 6).padding(.horizontal, 10)
+                        .background(sel.wrappedValue == value
+                                    ? paleGold
+                                    : Color.white.opacity(0.08))
+                        .cornerRadius(999)
+                }
+            }
+        }
+    }
+
+    private func togRow(_ label: String, _ v: Binding<Bool>) -> some View {
+        row(label) { Toggle(label, isOn: v).labelsHidden().tint(crimson) }
+    }
+
+    private func sliderRow(_ label: String, _ v: Binding<Double>,
+            _ range: ClosedRange<Double>) -> some View {
+        row(label) {
+            Slider(value: v, in: range).tint(gold)
+                .frame(maxWidth: 240)
+            Text("\(Int(v.wrappedValue * 100))%")
+                .font(MedievalFont.counter)
+                .foregroundColor(.white.opacity(0.7))
+                .frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(MedievalFont.caption).lineSpacing(3)
+            .foregroundColor(.white.opacity(0.62))
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

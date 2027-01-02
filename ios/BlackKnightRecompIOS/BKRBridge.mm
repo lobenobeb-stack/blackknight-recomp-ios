@@ -338,6 +338,12 @@ NSString* StageName(bkr::BootStage s) {
   Play().native60 = native60 && policy.allow_native60;
   Play().widescreen = widescreen;
   Play().volume = volume < 0 ? 0 : (volume > 1 ? 1 : volume);
+  // m66 pause menu: volume/audio-buffer apply live to running
+  // session; scale/FPS/preset apply on next Play (EFB realloc).
+  if (Play().audio) {
+    Play().audio->SetVolume(Play().volume);
+    Play().audio->SetBufferMs(Play().perf.audio_buffer_ms);
+  }
 }
 + (NSString *)attachLayer:(id)layer {
   PlayState& p = Play();
@@ -573,7 +579,9 @@ NSString* StageName(bkr::BootStage s) {
        "draws %llu \u00b7 FIFO %llu KB \u00b7 copies %llu \u00b7 "
        "presents %llu\n"
        "disc reads %llu \u00b7 IPC %llu (err %llu) \u00b7 "
-       "MMIO r%llu/w%llu \u00b7 IRQ %llu \u00b7 retrace %u",
+       "MMIO r%llu/w%llu \u00b7 IRQ %llu \u00b7 retrace %u\n"
+       "poll 0x%08x x%llu \u00b7 last r 0x%08x=0x%08x "
+       "\u00b7 last w 0x%08x=0x%08x",
       (unsigned long long)st.entry_started,
       (unsigned long long)st.entry_returned,
       (unsigned long long)st.frames,
@@ -587,7 +595,38 @@ NSString* StageName(bkr::BootStage s) {
       (unsigned long long)hd.mmio_reads,
       (unsigned long long)hd.mmio_writes,
       (unsigned long long)hd.irq_delivered,
-      bkr::RetraceCount()];
+      bkr::RetraceCount(),
+      p.session->hollywood_stats().top_read_addr,
+      (unsigned long long)p.session->hollywood_stats().top_read_count,
+      p.session->hollywood_stats().last_read_addr,
+      p.session->hollywood_stats().last_read_value,
+      p.session->hollywood_stats().last_write_addr,
+      p.session->hollywood_stats().last_write_value];
+}
++ (NSString *)shaderWarmupSummary {
+  // m66: real counts from renderer Init warm-up (present/copy
+  // pipelines precompiled before guest start in session Start).
+  PlayState& p = Play();
+  if (!p.video) return @"";
+  uint64_t n = p.video->WarmUpPipelines();
+  return [NSString stringWithFormat:
+      @"Shaders ready: %llu pipelines precompiled",
+      (unsigned long long)n];
+}
++ (NSString *)saveSummary {
+  PlayState& p = Play();
+  if (!p.session) return @"No session yet.";
+  auto entries = p.session->saves().List();
+  if (entries.empty())
+    return @"No save files yet. The game writes saves here "
+           @"when it saves in-game.";
+  NSMutableString* out = [NSMutableString stringWithFormat:
+      @"%zu save file(s) in Documents:", entries.size()];
+  for (auto& e : entries)
+    [out appendFormat:@"\n%@ (%llu bytes)",
+        [NSString stringWithUTF8String:e.name.c_str()],
+        (unsigned long long)e.bytes];
+  return out;
 }
 + (void)setPlayPaused:(BOOL)paused {
   PlayState& p = Play();
@@ -707,12 +746,14 @@ NSString* StageName(bkr::BootStage s) {
 }
 + (void)setTouchA:(BOOL)a b:(BOOL)b x:(BOOL)x y:(BOOL)y
             swing:(BOOL)swing guard:(BOOL)guard
+                z:(BOOL)z c:(BOOL)c
              plus:(BOOL)plus minus:(BOOL)minus
                up:(BOOL)up down:(BOOL)down
              left:(BOOL)left right:(BOOL)right
            stickX:(double)stickX stickY:(double)stickY {
   bkr::TouchInput t;
   t.a = a; t.b = b; t.x = x; t.y = y; t.swing = swing; t.guard = guard;
+  t.z = z; t.c = c;
   t.plus = plus; t.minus = minus;
   t.dpad_up = up; t.dpad_down = down; t.dpad_left = left;
   t.dpad_right = right;

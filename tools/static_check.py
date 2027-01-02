@@ -233,8 +233,8 @@ for needle in ('@AppStorage("internalScale")', '@AppStorage("widescreen")',
                '@AppStorage("leftHanded")', '@AppStorage("showFps")',
                '@AppStorage("haptics")', "configurePlay(withScale: internalScale",
                'native60: fpsMode == "native60"', "widescreen: widescreen",
-               "GameView(opacity: touchOpacity", "leftHanded: leftHanded",
-               "showFps: showFps", "haptics: haptics",
+               "GameView(opacity: $touchOpacity", "leftHanded: $leftHanded",
+               "showFps: $showFps", "haptics: $haptics",
                "TouchControlsView(opacity: opacity"):
     chk(needle in launcher, f"launcher settings wiring missing {needle}")
 chk("onDisappear" in touch, "touch overlay must clear feed on exit")
@@ -337,7 +337,7 @@ for banned in ("Text(detail)", "Text(stage)", "diagnostics overlay",
 chk('@AppStorage("showFps") private var showFps = false' in launcher,
     "FPS counter must default off (clean Play screen)")
 for needle in ("3x · 1920p", "Game volume", "Button size",
-               "volume: volume", "touchSize: touchSize"):
+               "volume: $volume", "touchSize: $touchSize"):
     chk(needle in launcher, f"launcher missing wired setting {needle}")
 chk("Form {" not in launcher, "grey system Form must be gone")
 chk("graphicsTab" not in launcher, "duplicate Graphics tab must be gone")
@@ -413,8 +413,8 @@ for needle in ("MedievalFont.display", "MedievalFont.title",
                "MedievalFont.body", "MedievalFont.caption",
                "MedievalFont.counter"):
     chk(needle in launcher, f"launcher typography missing {needle}")
-for needle in ("MedievalFont.touchFace", "MedievalFont.touchShoulder",
-               "MedievalIcon", "scaleEffect(isPressed"):
+for needle in ("MedievalIcon", "scaleEffect(isPressed",
+               "NX native-port style"):
     chk(needle in touch, f"premium medieval controls missing {needle}")
 # Boot audit: private spec lists generated .cpp explicitly (no
 # functions.json resources), generated header path after shim,
@@ -434,7 +434,7 @@ sess = (root / "runtime/kernel/runtime_session.h").read_text()
 # only on SWING/GUARD. The busy m44 decoration must not come back.
 for needle in ("enum Kind { case sword, shield }",
                "frame(width: 88, height: 88)",
-               "frame(width: 40, height: 40)",
+               "frame(width: 42, height: 42)",
                "chevron.up", "Capsule()"):
     chk(needle in touch, f"m45 clean controls missing {needle}")
 for banned in ("rivet", "Rivet", "crown", "banner", "spear",
@@ -591,9 +591,8 @@ launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
 chk("bootProgressSummary" in launcher,
     "m65 boot progress overlay missing")
 touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
-chk("pressedRim" in touch and "MedievalIcon(kind: .sword" in touch
-    and "MedievalIcon(kind: .shield" in touch,
-    "m65 control polish / sword-shield-only missing")
+chk("MedievalIcon" in touch and "SWING" in touch and "GUARD" in touch,
+    "m65 sword/shield controls missing")
 
 chk("0xCD800000" in (root / "runtime/hw/hollywood.h").read_text(),
     "m65 IPC mailbox must be at 0xCD800000")
@@ -603,3 +602,28 @@ for _f in pathlib.Path("ios").rglob("*.swift"):
     _t=_f.read_text(errors="ignore")
     _code="\n".join(l for l in _t.splitlines() if not l.strip().startswith("//"))
     assert not re.search(r"\\u[0-9a-fA-F]{4}", _code), f"Swift unicode escape missing braces in {_f}"
+
+# m66: early-poll completion (EXI/SI/DSP-reset/HW regs), poll
+# instrumentation, NX-style one-set controls, pause menu sections.
+hw = (root / "runtime/hw/hollywood.h").read_text()
+for needle in ("exi_transfers", "si_transfers", "dsp_resets",
+               "top_read_addr", "last_read_addr", "hw_regs_",
+               "0xCD800064" if False else "AHBPROT"):
+    chk(needle in hw, f"m66 hollywood missing {needle}")
+bridge = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
+chk("top_read_addr" in bridge and "shaderWarmupSummary" in bridge
+    and "saveSummary" in bridge,
+    "m66 bridge poll/warmup/save missing")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+for needle in ("pauseMenu", "Building shaders", '"Controls"',
+               '"Graphics"', '"Audio"', '"Display"', '"Save"',
+               '"Quit"', "openPause"):
+    chk(needle in launcher, f"m66 pause menu missing {needle}")
+touch = (root / "ios/BlackKnightRecompIOS/TouchControlsView.swift").read_text()
+for label in ('faceButton("A")', 'faceButton("B")', 'faceButton("X")',
+              'faceButton("Y")', 'shieldButton("Z")', 'smallButton("C")',
+              'roundAction("SWING")', 'roundAction("GUARD")',
+              'pill("PLUS")', 'pill("MINUS")'):
+    chk(touch.count(label) == 1, f"m66 exactly one {label}")
+chk(launcher.count("pause.fill") == 1, "m66 exactly one pause button")
+print("static_check ok (m66)")

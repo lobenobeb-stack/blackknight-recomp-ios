@@ -55,6 +55,14 @@ struct HollywoodStats {
   uint64_t dsp_mails_in = 0, dsp_mails_out = 0, dsp_mails_unknown = 0;
   uint64_t ax_cmdlists = 0, ax_cmdlists_unprocessed = 0;
   uint32_t last_dsp_mail = 0;
+  // m66 poll instrumentation: guest spun 290M MMIO reads / 16
+  // writes on iPhone (2027-01-01 18:53) with zero disc/IPC/FIFO.
+  // Name the polled register exactly in the boot overlay.
+  uint32_t last_read_addr = 0, last_read_value = 0;
+  uint32_t last_write_addr = 0, last_write_value = 0;
+  uint32_t top_read_addr = 0;
+  uint64_t top_read_count = 0;
+  uint64_t exi_transfers = 0, si_transfers = 0, dsp_resets = 0;
 };
 struct Hollywood {
   // Session callbacks (real subsystems; null = counted no-op).
@@ -90,6 +98,8 @@ struct Hollywood {
     ax_initialized_ = false;
     ai_sample_count_ = 0; ai_acc_ = 0;
     cp_idle_ = false;
+    hw_regs_.clear(); read_counts_.clear();
+    run_addr_ = 0; run_count_ = 0; dsp_res_held_ = false;
     // ARAM contents survive a session restart like hardware RAM
     // would across a guest reboot only if re-uploaded; clear it so
     // a stale DSP image is never silently reused.
@@ -134,7 +144,35 @@ struct Hollywood {
         });
   }
   bool Read(uint32_t ea, uint32_t& v, int width = 4) {
-    (void)width;
+    bool ok = ReadInner(ea, v, width);
+    if (ok) NoteRead(ea, v);
+    return ok;
+  }
+ private:
+  void FlushRun() {
+    if (!run_count_) return;
+    uint64_t& c = read_counts_[run_addr_];
+    c += run_count_;
+    if (c > stats.top_read_count) {
+      stats.top_read_count = c; stats.top_read_addr = run_addr_;
+    }
+    run_count_ = 0;
+  }
+  void NoteRead(uint32_t ea, uint32_t v) {
+    stats.last_read_addr = ea; stats.last_read_value = v;
+    if (ea == run_addr_) {
+      if (++run_count_ >= 4096) { FlushRun(); run_addr_ = ea; }
+    } else {
+      FlushRun(); run_addr_ = ea; run_count_ = 1;
+      auto it = read_counts_.find(ea);
+      uint64_t c = (it == read_counts_.end() ? 0 : it->second) + 1;
+      if (c > stats.top_read_count) {
+        stats.top_read_count = c; stats.top_read_addr = ea;
+      }
+    }
+  }
+ public:
+  bool ReadInner(uint32_t ea, uint32_t& v, int width = 4) {
     stats.reads++;
     uint32_t block = ea & 0xFF000u, off = ea & 0xFFCu;
     // m45 sync point: a guest polling CP/PE/PI status is waiting
@@ -164,7 +202,7 @@ struct Hollywood {
     }
     if (block == 0x002000) {  // VI
       if (off == 0x24) { v = vi_vtr_; return true; }  // DPV/retrace
-      if (off >= 0x28 && off <= 0x34) { v = Reg(0x002000 + off); return true; }
+      if (off >= 0x28 && off <= 0x38) { v = Reg(0x002000 + off); return true; }
     }
     if (block == 0x003000) {  // PI
       if (off == 0x00) { v = pi_.cause(); return true; }
@@ -186,6 +224,20 @@ struct Hollywood {
         return true;
       }
     }
+    if (block == 0x004000 && off == 0x1C) { v = 0; return true; }  // MI cause: none
+    if (block == 0x006000 && off == 0x04) { v = 0; return true; }  // DICVR: cover closed
+    if (block == 0x006000 && off >= 0x400 && off < 0x440) {  // SI
+      if (off == 0x434) {  // SICOMCSR: TSTART never stays set (m66)
+        v = Reg(0x006434) & ~1u; return true;
+      }
+      if (off == 0x438) { v = 0; return true; }  // SISR: no errors
+    }
+    if (block == 0x006000 && off >= 0x800 && off < 0x840) {  // EXI
+      uint32_t rel = (off - 0x800) % 0x14;
+      if (rel == 0x0C) {  // EXI CR: TSTART cleared on completion
+        v = Reg(ea & 0xFFFFCu) & ~1u; return true;
+      }
+    }
     if (block == 0x006000 && off == 0xC08) {  // AISCNT
       v = ai_sample_count_;
       return true;
@@ -198,12 +250,15 @@ struct Hollywood {
   // v is the lane value shifted into register position (mmio.h).
   bool Write(uint32_t ea, uint32_t v, int width = 4) {
     stats.writes++;
+    stats.last_write_addr = ea; stats.last_write_value = v;
     uint32_t block = ea & 0xFF000u, off = ea & 0xFFCu;
     uint32_t mask = MmioLaneMask(ea, width);
     if (IsIpc(ea)) { IpcWrite(off, v, mask); return true; }
     if (block == 0x008000) {  // write-gather pipe: exact FIFO bytes
       if (cp_idle_) {  // new work: CP no longer read-idle (m46)
         cp_idle_ = false;
+    hw_regs_.clear(); read_counts_.clear();
+    run_addr_ = 0; run_count_ = 0; dsp_res_held_ = false;
         pi_.SetLevel(kPiCp, false);
         UpdateIrq();
       }
@@ -236,13 +291,56 @@ struct Hollywood {
       UpdateIrq();
     } else if (block == 0x002000 && off == 0x24) {
       vi_vtr_ = merged & 0x1FFu;
-    } else if (block == 0x002000 && off >= 0x28 && off <= 0x34) {
+    } else if (block == 0x002000 && off >= 0x28 && off <= 0x38) {
       // VI DIx: guest clears status (bit31) by writing it back 0
       // (SDK RMW) or 1 (write-to-clear); accept both: a write that
       // touches the register with enable preserved clears status
       // unless the guest is only enabling (status was 0).
       if (old_reg & 0x80000000u) regs_[key] = merged & ~0x80000000u;
       RefreshLevels();  // m46: VI level follows DI status bits
+    } else if (block == 0x006000 && off == 0x434) {
+      // m66 SICOMCSR (Dolphin SI model): TSTART completes the
+      // transfer synchronously (no GC pad attached: in-buffer
+      // stays zero = no controller), TCINT bit31 latches, W1C.
+      // Before: generic store kept TSTART=1 forever, so PADInit/
+      // SI polling spun with zero disc/IPC/FIFO progress.
+      uint32_t written = v & mask;
+      if (written & 1u) {
+        regs_[key] = (merged & ~1u) | 0x80000000u;
+        stats.si_transfers++;
+      } else if (written & 0x80000000u) {
+        regs_[key] = merged & ~0x80000000u;
+      }
+      RefreshLevels();
+    } else if (block == 0x006000 && off >= 0x800 && off < 0x840 &&
+               ((off - 0x800) % 0x14) == 0x00) {
+      // m66 EXI CSR: EXIINT bit1 / TCINT bit3 write-1-to-clear.
+      uint32_t written = v & mask;
+      regs_[key] = (merged & ~0xAu) | (old_reg & 0xAu & ~written);
+      RefreshLevels();
+    } else if (block == 0x006000 && off >= 0x800 && off < 0x840 &&
+               ((off - 0x800) % 0x14) == 0x0C && (merged & 1u)) {
+      // m66 EXI CR TSTART: immediate/DMA transfer completes now.
+      // SDK OSInit reads SRAM/RTC over EXI before DVD/GX; generic
+      // store kept TSTART=1 and TCINT never set = early spin.
+      // DMA read fills guest RAM with zeros (no SRAM/RTC device
+      // data modelled; bad SRAM checksum -> SDK defaults, honest),
+      // DMA write is discarded+counted, imm DATA echoes command
+      // (device-ID read returns 0 = no device, never fake ID).
+      uint32_t ch = (off - 0x800) / 0x14;
+      uint32_t csr_key = 0x006800 + ch * 0x14;
+      if (merged & 0x2u) {  // DMA
+        uint32_t mar = Reg(csr_key + 4), len = Reg(csr_key + 8);
+        if (!(merged & 0x4u) && mar && len && len <= 0x100000 &&
+            on_guest_write) {
+          std::vector<uint8_t> zeros(len, 0);
+          on_guest_write(mar, zeros.data(), len);
+        }
+      }
+      regs_[key] = merged & ~1u;
+      regs_[csr_key] |= 0x8u;  // TCINT
+      stats.exi_transfers++;
+      RefreshLevels();
     } else if (block == 0x006000 && off == 0x00) {
       // DISR TCINT/DEINT/CVRINT (bits 1/2/5) are write-1-to-clear
       // on hardware (Dolphin DI model); masks/break store as
@@ -277,6 +375,22 @@ struct Hollywood {
       uint32_t ctrl = merged & 0xFFFFu;
       uint32_t clear = ctrl & 0x00A8u;
       regs_[key] = (merged & ~0x00A8u) | (old_reg & 0x00A8u & ~clear);
+      // m66 DSPCR RES bit0 (WiiBrew Hardware/DSP): SDK DSPReset
+      // holds RES then releases it and polls mail-from-DSP for
+      // the ROM boot mail DCD10000. Before: no reset handling,
+      // mail never arrived, AX/DSP init spun forever.
+      if (ctrl & 0x1u) {
+        if (!dsp_res_held_) {
+          dsp_out_queue_.clear();
+          dsp_expect_cmdlist_ = dsp_expect_ucode_ = false;
+          ax_initialized_ = false;
+        }
+        dsp_res_held_ = true;
+      } else if (dsp_res_held_) {
+        dsp_res_held_ = false;
+        stats.dsp_resets++;
+        DspPushMail(0xDCD10000u);  // ROM boot mail + DSPINT
+      }
       RefreshLevels();
     } else if (block == 0x005000 && off == 0x28 && (mask & 0x80000000u)) {
       ArDma(merged);
@@ -296,7 +410,7 @@ struct Hollywood {
   void BumpRetrace() {
     vi_vtr_ = (vi_vtr_ + 1) & 0x1FFu;
     vi_line_ = (vi_line_ + 262) % 525;  // ~262.5 lines/field NTSC
-    for (uint32_t off = 0x28; off <= 0x34; off += 4) {
+    for (uint32_t off = 0x28; off <= 0x38; off += 4) {
       uint32_t r = Reg(0x002000 + off);
       if (r & (1u << 28)) regs_[0x002000 + off] = r | 0x80000000u;
     }
@@ -352,7 +466,20 @@ struct Hollywood {
       case 0x0C: return ipc_ctrl_;  // ARMCTRL mirrors ack state
       case 0x30: return hw_irq_flag_;  // HW_PPCIRQFLAG bit30=IPC
       case 0x34: return hw_irq_mask_;  // HW_PPCIRQ MASK
-      default: return 0;
+      // m66 HW_AHBPROT: IOS handoff grants full AHB access; a
+      // zero read can stall SDK MEM2/AHB checks before IOS_Open.
+      case 0x64: return 0xFFFFFFFFu;
+      default: {
+        // m66: other Hollywood HW regs (GPIO, clocks, resets)
+        // store+read back. Before, writes were dropped and reads
+        // returned 0 forever -- any write-then-poll HW sequence
+        // spun. HW_RESETS (+0x194) reset bits self-clear when
+        // the reset completes, modelled on read.
+        auto it = hw_regs_.find(off);
+        uint32_t v = it == hw_regs_.end() ? 0 : it->second;
+        if (off == 0x194) v &= ~0x7FFu;
+        return v;
+      }
     }
   }
   void IpcWrite(uint32_t off, uint32_t v, uint32_t mask) {
@@ -365,7 +492,11 @@ struct Hollywood {
       ipc_msg_ = (ipc_msg_ & ~mask) | (v & mask);
       return;
     }
-    if (off != 0x04) return;
+    if (off != 0x04) {
+      // m66 generic HW register store (GPIO/clocks/resets/...).
+      hw_regs_[off] = (hw_regs_[off] & ~mask) | (v & mask);
+      return;
+    }
     uint32_t want = (ipc_ctrl_ & ~mask) | (v & mask);
     // WiiBrew PPCCTRL: X1=bit0 send, Y2=bit1 ack, Y1=bit2 reply,
     // X2=bit3 relaunch, IY1=bit4, IY2=bit5. Y1/Y2 write-1-to-clear.
@@ -407,10 +538,20 @@ struct Hollywood {
     if (!pe_token_status_) pi_.SetLevel(kPiPeToken, false);
     if (!pe_finish_status_) pi_.SetLevel(kPiPeFinish, false);
     bool vi = false;
-    for (uint32_t o = 0x28; o <= 0x34; o += 4)
+    for (uint32_t o = 0x28; o <= 0x38; o += 4)
       vi |= (Reg(0x002000 + o) & 0x80000000u) != 0;
     pi_.SetLevel(kPiVi, vi);
     pi_.SetLevel(kPiCp, cp_idle_);
+    uint32_t comcsr = Reg(0x006434);
+    pi_.SetLevel(kPiSi, (comcsr & 0x80000000u) &&
+                        (comcsr & 0x40000000u));  // TCINT+mask
+    bool exi = false;
+    for (uint32_t ch = 0; ch < 3; ch++) {
+      uint32_t csr = Reg(0x006800 + ch * 0x14);
+      exi |= ((csr & 0x8u) && (csr & 0x4u)) ||   // TCINT+mask
+             ((csr & 0x2u) && (csr & 0x1u));     // EXIINT+mask
+    }
+    pi_.SetLevel(kPiExi, exi);
     UpdateIrq();
   }
   void UpdateIrq() { if (on_irq) on_irq(pi_.pending()); }
@@ -526,6 +667,7 @@ struct Hollywood {
     } else {
       stats.ar_dma_errors++;
     }
+    regs_[0x005028] &= ~0x80000000u;  // m66 DMA busy bit clears
     RefreshLevels();
   }
   std::unordered_map<uint32_t, uint32_t> regs_;
@@ -544,6 +686,11 @@ struct Hollywood {
   uint32_t ai_sample_count_ = 0;
   uint32_t ai_acc_ = 0;
   bool cp_idle_ = false;
+  bool dsp_res_held_ = false;  // m66 DSPCR RES
+  std::unordered_map<uint32_t, uint32_t> hw_regs_;  // m66 CD8000xx
+  std::unordered_map<uint32_t, uint64_t> read_counts_;  // m66 poll
+  uint32_t run_addr_ = 0;
+  uint64_t run_count_ = 0;
   std::vector<uint8_t> aram_;
 };
 }  // namespace bkr
