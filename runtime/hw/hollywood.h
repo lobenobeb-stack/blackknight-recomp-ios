@@ -23,14 +23,20 @@
 //  - PE 0xCC001000 / CP 0xCC000000: token + finish status fed by the
 //    session draining Gabe gx_fifo pe_events (previously never
 //    drained: GXSetDrawDone/token sync never fired).
-//  - IPC 0xCD800000: PPCMSG/PPCCTRL/ARMMSG/ARMCTRL mailbox
-//    (physical 0x0D800000, WiiBrew Hollywood registers). m65 P0:
-//    m37 serviced 0xCD000000 (CP mirror) instead, so every real
-//    guest IOS_Open faulted on the mailbox and polled ack forever
-//    -- black screen, no DI/GX init. HW_PPCIRQFLAG/MASK at
-//    +0x30/+0x34 (bit30 = IPC) alongside.
-//    Now a CTRL send bit synchronously services the request through
-//    the session IOS HLE and raises ack+reply+PI IPC.
+//  - IPC/Hollywood 0xCD000000 AND 0xCD800000: PPCMSG/PPCCTRL/
+//    ARMMSG/ARMCTRL mailbox (physical 0x0D000000, AHB mirror
+//    0x0D800000; WiiBrew Hollywood registers: address bit23 is
+//    AHB_TRUSTED_OFFSET, forced zero from the PPC, so both PPC
+//    virtual bases alias the same Hollywood block). m72 P0:
+//    m65 serviced only CD800000 and treated CD000000 as a CP
+//    mirror -- iPhone m71b guest wrote PPCCTRL X1=1 at
+//    CD000004, read back CP token 0, IPC stayed 0, guest slept
+//    waiting an IPC IRQ that never came (r52/w61, retrace 935,
+//    black). Legacy CP/PE/VI/PI/DSP/DI/SI/EXI/AI/WGP are
+//    CCxxxxxx only; CDxxxxxx is Hollywood, never a legacy
+//    mirror. HW_PPCIRQFLAG/MASK at +0x30/+0x34 (bit30 = IPC).
+//    CTRL X1 acks Y2 at the doorbell, IOS HLE reply Y1 is
+//    delayed (m71) and raises PI IPC + HW IRQ flag.
 // Unknown offsets are stored + counted, never fault-stalled.
 #pragma once
 #include <cstdint>
@@ -121,30 +127,33 @@ struct Hollywood {
     RefreshLevels();
   }
   void RegisterInto(MmioBus& bus) {
-    // CP, PE, VI, PI, MI, DSP, DI/SI/EXI/AI page, WGP; CC + CD.
-    // CD mirrors of CP..WGP; IPC/Hollywood regs are CD800000.
+    // Legacy blocks CCxxxxxx only (CP, PE, VI, PI, MI, DSP,
+    // DI/SI/EXI/AI page, WGP). m72 audit: CDxxxxxx is NOT a
+    // legacy mirror -- physical 0x0D000000 is the Hollywood
+    // register block, 0x0D800000 its AHB mirror, and PPC
+    // address bit23 is forced zero, so CD000000 and CD800000
+    // alias the same IPC/Hollywood registers.
     static const uint32_t kBlocks[] = {0x000000, 0x001000, 0x002000,
                                        0x003000, 0x004000, 0x005000,
                                        0x006000, 0x008000};
-    for (uint32_t mirror : {0xCC000000u, 0xCD000000u})
-      for (uint32_t b : kBlocks) {
-        uint32_t base = mirror | b;
-        bus.Register(base,
-            [this, base](uint32_t off, uint32_t& v, int width) {
-              return Read(base + off, v, width);
-            },
-            [this, base](uint32_t off, uint32_t v, int width) {
-              return Write(base + off, v, width);
-            });
-      }
-    // m65 Hollywood/IPC block 0xCD800000 (physical 0x0D800000).
-    bus.Register(0xCD800000u,
-        [this](uint32_t off, uint32_t& v, int width) {
-          return Read(0xCD800000u + off, v, width);
-        },
-        [this](uint32_t off, uint32_t v, int width) {
-          return Write(0xCD800000u + off, v, width);
-        });
+    for (uint32_t b : kBlocks) {
+      uint32_t base = 0xCC000000u | b;
+      bus.Register(base,
+          [this, base](uint32_t off, uint32_t& v, int width) {
+            return Read(base + off, v, width);
+          },
+          [this, base](uint32_t off, uint32_t v, int width) {
+            return Write(base + off, v, width);
+          });
+    }
+    for (uint32_t base : {0xCD000000u, 0xCD800000u})
+      bus.Register(base,
+          [this, base](uint32_t off, uint32_t& v, int width) {
+            return Read(base + off, v, width);
+          },
+          [this, base](uint32_t off, uint32_t v, int width) {
+            return Write(base + off, v, width);
+          });
   }
   void SetPaused(bool p) { paused_.store(p); }
   bool Read(uint32_t ea, uint32_t& v, int width = 4) {
@@ -504,7 +513,9 @@ struct Hollywood {
 
  private:
   static bool IsIpc(uint32_t ea) {
-    return (ea & ~0xFFFu) == 0xCD800000u;  // m65 real base
+    // m72: CD000000 and CD800000 alias (bit23 forced zero).
+    uint32_t page = ea & ~0xFFFu;
+    return page == 0xCD000000u || page == 0xCD800000u;
   }
   struct IpcPending { uint32_t msg; int ticks; };
   void TickIpc(int n) {
@@ -526,7 +537,14 @@ struct Hollywood {
       case 0x00: return ipc_msg_;
       case 0x04: return ipc_ctrl_;
       case 0x08: return ipc_arm_msg_;
-      case 0x0C: return ipc_ctrl_;  // ARMCTRL mirrors ack state
+      case 0x0C: {  // ARMCTRL: same X/Y flags, Starlet layout
+        uint32_t a = 0;
+        if (ipc_ctrl_ & 0x04u) a |= 0x01u;  // Y1
+        if (ipc_ctrl_ & 0x02u) a |= 0x02u;  // Y2 (ack view)
+        if (ipc_ctrl_ & 0x01u) a |= 0x04u;  // X1
+        if (ipc_ctrl_ & 0x08u) a |= 0x08u;  // X2
+        return a;
+      }
       case 0x30: return hw_irq_flag_;  // HW_PPCIRQFLAG bit30=IPC
       case 0x34: return hw_irq_mask_;  // HW_PPCIRQ MASK
       // m66 HW_AHBPROT: IOS handoff grants full AHB access; a
@@ -555,6 +573,19 @@ struct Hollywood {
       ipc_msg_ = (ipc_msg_ & ~mask) | (v & mask);
       return;
     }
+    if (off == 0x08) {  // ARMMSG: plain register, both aliases
+      ipc_arm_msg_ = (ipc_arm_msg_ & ~mask) | (v & mask);
+      return;
+    }
+    if (off == 0x0C) {  // ARMCTRL (Starlet side; guest rarely)
+      uint32_t want = v & mask;
+      if (want & 0x01u) ipc_ctrl_ |= 0x04u;   // set Y1
+      if (want & 0x02u) ipc_ctrl_ |= 0x02u;   // set Y2
+      if (want & 0x04u) ipc_ctrl_ &= ~0x01u;  // W1C X1
+      if (want & 0x08u) ipc_ctrl_ &= ~0x08u;  // W1C X2
+      RefreshLevels();
+      return;
+    }
     if (off != 0x04) {
       // m66 generic HW register store (GPIO/clocks/resets/...).
       hw_regs_[off] = (hw_regs_[off] & ~mask) | (v & mask);
@@ -581,6 +612,7 @@ struct Hollywood {
       // KartPad/Qilin pattern: standalone data inside IPA, IOS
       // HLE served locally, no ISO importer/emulator.
       ipc_ctrl_ |= 0x02u;  // Y2 ack only
+      if (ipc_ctrl_ & 0x20u) hw_irq_flag_ |= 1u << 30;  // IY2
       ipc_pending_.push_back({ipc_msg_, 512});
     }
     RefreshLevels();

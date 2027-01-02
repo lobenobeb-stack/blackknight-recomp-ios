@@ -251,17 +251,20 @@ extern "C" const char kBKRMedievalLauncherMarker[] =
     // IPC: send bit services request, ack+reply bits set.
     int ipc_calls = 0;
     hw.on_ipc = [&](uint32_t req) { ipc_calls++; return req == 0x8000 ? 0 : -101; };
-    if (!bus.Write(0xCD800000u, 0x8000u, 4)) return NO;
-    if (!bus.Write(0xCD800004u, 0x31u, 4)) return NO;  // X1+IY1+IY2
-    if (!bus.Read(0xCD800004u, v, 4) || ipc_calls != 1) return NO;
-    if ((v & 0x06u) != 0x06u) return NO;  // Y2 ack + Y1 reply (m52)
+    // m72: guest doorbells at CD000000 (alias of CD800000).
+    if (!bus.Write(0xCD000000u, 0x8000u, 4)) return NO;
+    if (!bus.Write(0xCD000004u, 0x31u, 4)) return NO;  // X1+IY1+IY2
+    // m71 delayed Y1: poll PPCCTRL until reply lands.
+    for (int i = 0; i < 2000 && ipc_calls != 1; i++)
+      if (!bus.Read(0xCD800004u, v, 4)) return NO;
+    if (ipc_calls != 1 || (v & 0x06u) != 0x06u) return NO;  // Y2+Y1
     // PI cause: IPC line asserted; mask gates pending.
     if (!bus.Read(0xCC003000u, v, 4) || !(v & (1u << 14))) return NO;
     if (hw.irq_pending()) return NO;  // mask still 0
     if (!bus.Write(0xCC003004u, 1u << 14, 4)) return NO;
     if (!hw.irq_pending()) return NO;
-    // CP status still drained, distinct from IPC MSG.
-    if (!bus.Read(0xCC000000u, v, 4) || v != 0) return NO;
+    // CP status idle at CC000000 only, distinct from IPC MSG.
+    if (!bus.Read(0xCC000000u, v, 4) || v != 0x0Cu) return NO;
     if (!bus.Read(0xCD800000u, v, 4) || v != 0x8000u) return NO;
   }
   return YES;

@@ -1,3 +1,16 @@
+# Status — 2027-01-01 (milestone 72: Hollywood IPC alias)
+Honest: NOT playable yet. m71b iPhone: black, entry1/0 disc0
+IPC0 MMIO r52/w61 IRQ0 retrace935, last w CD000004=1 last r
+CD000004=0. Root cause: guest doorbells IOS IPC at CD000000
+(PPCMSG/PPCCTRL); runtime serviced only CD800000 and treated
+CD000000 as CP mirror. WiiBrew: Hollywood physical 0x0D000000,
+AHB mirror 0x0D800000, PPC bit23 forced zero, so CD000000 and
+CD800000 alias; legacy CCxxxxxx has no CD mirror. m72 aliases
+both Hollywood bases, legacy CC-only, ARMMSG/ARMCTRL views,
+Y2 HW IRQ flag, delayed Y1/PI IPC kept. Next: push, Codemagic,
+inject existing dylib (no dylib rebuild), SideStore Play;
+pause About names next wall if still black.
+
 # Status — 2027-01-01 (milestone 71: WiiNative/KartPad/Qilin boot)
 Honest: NOT playable yet. m71 copies WiiNative boot (lowmem
 before DOL, stack below FST, delayed IOS Y1 reply -- synchronous

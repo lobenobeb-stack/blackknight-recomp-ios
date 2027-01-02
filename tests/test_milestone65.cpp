@@ -75,7 +75,7 @@ int main() {
     assert(video.layer_sets == 1 && video.last_layer == &fake_layer);
   }
 
-  // 6: IPC mailbox at real 0xCD800000 (m65 P0; was CD000000).
+  // 6: IPC mailbox CD800000 + CD000000 alias (m65/m72).
   {
     Hollywood hw; MmioBus bus; hw.RegisterInto(bus);
     int calls = 0;
@@ -89,8 +89,10 @@ int main() {
     assert(bus.Read(0xCD800030u, v, 4) && (v & (1u << 30)));  // IRQ flag
     assert(bus.Write(0xCD800030u, 1u << 30, 4));               // W1C
     assert(bus.Read(0xCD800030u, v, 4) && !(v & (1u << 30)));
-    // CP mirror at CD000000 is CP status, not IPC.
-    assert(bus.Read(0xCD000000u, v, 4) && v == 0x0Cu);
+    // m72: CD000000 aliases Hollywood IPC (bit23 forced zero),
+    // it is NOT a CP mirror. CP status lives at CC000000 only.
+    assert(bus.Read(0xCD000000u, v, 4) && v == 0x8000u);
+    assert(bus.Read(0xCC000000u, v, 4) && v == 0x0Cu);
   }
 
   // 7: DI probe sequence + disc-ID magic + ES ioctlv outputs.

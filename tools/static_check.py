@@ -540,6 +540,13 @@ for _m in _re.finditer(r"\+ \(void\)(\w+)[^{]*\{(.*?)\n\}", bridge, _re.S):
     chk(not _re.search(r"return\s+[^;\s]", _m.group(2)),
         f"m71b void bridge method {_m.group(1)} returns a value")
 print("static_check ok (m71b)")
+# m72: CD000000 aliases Hollywood IPC, CD is not a legacy mirror.
+hw=(root/"runtime/hw/hollywood.h").read_text()
+chk("{0xCD000000u, 0xCD800000u}" in hw, "m72 IPC alias bases missing")
+chk("0xCC000000u | b" in hw, "m72 legacy blocks must be CC only")
+chk("page == 0xCD000000u || page == 0xCD800000u" in hw,
+    "m72 IsIpc must accept both Hollywood bases")
+print("static_check ok (m72)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
