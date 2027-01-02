@@ -331,28 +331,6 @@ struct LauncherView: View {
         .frame(maxWidth: 680, alignment: .leading)
     }
 
-    private func applyPausePreset(_ name: String) {
-        switch name {
-        case "low":
-            internalScale = 1; fpsMode = "original30"
-            anisotropy = 1; textureFilter = 0; mipCap = 4
-            presentFilter = 0; thermalGuard = 0; audioBufferMs = 100
-        case "high":
-            internalScale = 2; fpsMode = "native60"
-            anisotropy = 8; textureFilter = 1; mipCap = 0
-            presentFilter = 0; thermalGuard = 1; audioBufferMs = 25
-        case "ultra":
-            internalScale = 3; fpsMode = "native60"
-            anisotropy = 16; textureFilter = 1; mipCap = 0
-            presentFilter = 1; thermalGuard = 2; audioBufferMs = 10
-        default:
-            internalScale = 2; fpsMode = "original30"
-            anisotropy = 4; textureFilter = 0; mipCap = 0
-            presentFilter = 0; thermalGuard = 1; audioBufferMs = 50
-        }
-        onApplySettings()
-    }
-
     private func row<Content: View>(_ label: String,
             @ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 16) {

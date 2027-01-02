@@ -470,6 +470,16 @@ chk("SetPaused(paused)" in (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read
     "m67 bridge pause forwarding missing")
 print("static_check ok (m67)")
 
+# m67b: Codemagic SwiftCompile failed -- duplicate applyPausePreset
+# in LauncherView called GameView-only onApplySettings. Guard it.
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("func applyPausePreset") == 1,
+    "m67b exactly one applyPausePreset")
+gv = launcher.index("struct GameView")
+chk("onApplySettings()" not in launcher[:gv],
+    "m67b onApplySettings only inside GameView")
+print("static_check ok (m67b)")
+
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art
@@ -657,6 +667,16 @@ for needle in ('"About"', "Restart game", "applyPausePreset",
 chk("SetPaused(paused)" in (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text(),
     "m67 bridge pause forwarding missing")
 print("static_check ok (m67)")
+
+# m67b: Codemagic SwiftCompile failed -- duplicate applyPausePreset
+# in LauncherView called GameView-only onApplySettings. Guard it.
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("func applyPausePreset") == 1,
+    "m67b exactly one applyPausePreset")
+gv = launcher.index("struct GameView")
+chk("onApplySettings()" not in launcher[:gv],
+    "m67b onApplySettings only inside GameView")
+print("static_check ok (m67b)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
