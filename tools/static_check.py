@@ -531,6 +531,16 @@ chk("ipc_pending_" in hw and "TickIpc" in hw, "m71 delayed IOS reply missing")
 chk("InstallBootInfo(true)" in (root/"runtime/kernel/runtime_session.h").read_text(), "m71 WiiNative boot order missing")
 print("static_check ok (m71)")
 
+# m71b: Codemagic BKRBridge.mm failed -- stopPlay is +(void) but
+# returned p.stage (copied from attachLayer which returns NSString*).
+# Guard: no +(void) bridge method may return a value.
+import re as _re
+bridge = (root / "ios/BlackKnightRecompIOS/BKRBridge.mm").read_text()
+for _m in _re.finditer(r"\+ \(void\)(\w+)[^{]*\{(.*?)\n\}", bridge, _re.S):
+    chk(not _re.search(r"return\s+[^;\s]", _m.group(2)),
+        f"m71b void bridge method {_m.group(1)} returns a value")
+print("static_check ok (m71b)")
+
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
 # m42 redesign (Gabe: launcher looks trash and AI): slim rail, art

@@ -770,7 +770,7 @@ NSString* StageName(bkr::BootStage s) {
   // if it somehow does not stop, refuse to start over it.
   if (!StopGuestAndWait(p)) {
     p.stage = @"restarting\u2026";
-    return p.stage;
+    return;
   }
   bkr::ClearGuestStop();
   p.generation++;
