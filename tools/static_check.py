@@ -551,7 +551,9 @@ chk("0x80003000" in hooks and "ResolveIrqHandler" in hooks,
     "m74 IRQ handler must resolve via SDK exception table")
 chk("SaveExceptionContext" in hooks,
     "m74 IRQ delivery must save OSContext like vector stub")
-print("static_check ok (m74)")
+chk("m75 Black Knight professional theme" in touch,
+    "m75 themed touch buttons")
+print("static_check ok (m75)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

@@ -1,6 +1,8 @@
 import SwiftUI
 
-// Touchscreen overlay (m66 NX native-port style, Gabe: small
+// Touchscreen overlay (m75 Black Knight professional theme:
+// flat crimson/gold/dark-steel discs, double gold rim, no gloss.
+// m66 NX native-port style, Gabe: small
 // clean translucent controls, one set, medieval tint only --
 // blue tint A, crimson B/SWING, steel GUARD/Z, cyan stick knob,
 // thin gold rim. No big glossy AI enamel, no emoji).
@@ -309,19 +311,25 @@ struct TouchControlsView: View {
     private func enamel(_ color: Color, pressed isPressed: Bool)
         -> some View {
         Circle()
-            .fill(color.opacity(isPressed ? 0.62 : 0.38))
-            .background(Circle().fill(Color.black.opacity(0.22)))
+            .fill(color.opacity(isPressed ? 0.78 : 0.52))
+            .background(Circle().fill(
+                Color(red: 0.05, green: 0.04, blue: 0.06)
+                    .opacity(0.72)))
             .overlay(Circle().stroke(
-                isPressed ? paleGold : gold.opacity(0.65),
-                lineWidth: isPressed ? 1.5 : 1))
+                isPressed ? paleGold : gold.opacity(0.85),
+                lineWidth: isPressed ? 1.8 : 1.2))
+            .overlay(Circle().stroke(
+                gold.opacity(isPressed ? 0.55 : 0.28),
+                lineWidth: 0.8).padding(3))
     }
 
     private func enamelColor(_ label: String) -> Color {
         switch label {
         case "A": return Color(red: 0.08, green: 0.22, blue: 0.55)
         case "B", "SWING": return Color(red: 0.55, green: 0.07, blue: 0.12)
-        case "X", "C": return Color(red: 0.05, green: 0.34, blue: 0.37)
-        case "Y": return Color(red: 0.42, green: 0.30, blue: 0.08)
+        case "X": return Color(red: 0.62, green: 0.08, blue: 0.14)
+        case "C": return Color(red: 0.04, green: 0.36, blue: 0.38)
+        case "Y": return Color(red: 0.52, green: 0.38, blue: 0.10)
         case "GUARD", "Z": return Color(red: 0.15, green: 0.21, blue: 0.30)
         default: return Color(red: 0.10, green: 0.08, blue: 0.10)
         }
@@ -349,10 +357,6 @@ struct TouchControlsView: View {
             enamel(Color(red: 0.06, green: 0.45, blue: 0.55),
                    pressed: stickOffset != .zero)
                 .frame(width: 38, height: 38)
-                .overlay(Circle()
-                    .fill(Color.white.opacity(0.14))
-                    .frame(width: 10, height: 10)
-                    .offset(x: -6, y: -7))
                 .offset(stickOffset)
         }
         .gesture(
