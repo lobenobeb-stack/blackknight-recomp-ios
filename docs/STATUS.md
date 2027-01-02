@@ -857,3 +857,5 @@ gate. Medieval launcher, no emulator/ISO importer/JIT/triangle.**
 - Still not boot-proven/playable until iPhone title/menu/first
   level verified. If still black, overlay poll line names the
   exact register.
+
+- m68: DSP boot mail DCD10000 posts on unhalt (phone poll CC005004, last w DSPCR=0); mailbox hi peek/lo pop; boot text removed from game screen, diagnostics in pause About, FPS kept.

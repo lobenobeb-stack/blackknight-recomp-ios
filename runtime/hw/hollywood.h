@@ -391,6 +391,7 @@ struct Hollywood {
       // reset now and reads back 0 (0x0805 -> 0x0804).
       uint32_t written = (v & mask) & 0xFFFFu;
       if (!(mask & 0xFFFFu)) { RefreshLevels(); return true; }
+      uint32_t prev_dspcr = dspcr_;
       uint32_t next = dspcr_;
       next = (next & ~0x0154u) | (written & 0x0154u);  // masks+HALT
       next = (next & ~0x0800u) | (written & 0x0800u);  // INIT
@@ -404,6 +405,19 @@ struct Hollywood {
         dsp_mail_hi_set_ = false;
         stats.dsp_resets++;
         DspPushMail(0xDCD10000u);  // ROM boot mail + DSPINT
+      } else if (((prev_dspcr & 0x0004u) && !(dspcr_ & 0x0004u)) ||
+                 ((prev_dspcr & 0x0800u) && !(dspcr_ & 0x0800u) &&
+                  !(dspcr_ & 0x0004u))) {
+        // m68: iPhone m67b poll 0xCC005004 (mail-from-DSP hi)
+        // x423M, last write DSPCR=0. Guest consumed/reset earlier,
+        // then cleared HALT/INIT to start the DSP and polled mail
+        // hi for bit31 -- no RES in this phase, so no boot mail
+        // was ever queued. Hardware DSP boots on unhalt and posts
+        // DCD10000; do the same when no mail is pending and AX
+        // ucode is not running yet. Queue persists across
+        // HALT/INIT writes (never cleared here).
+        if (dsp_out_queue_.empty() && !ax_initialized_)
+          DspPushMail(0xDCD10000u);
       }
       RefreshLevels();
     } else if (block == 0x005000 && off == 0x28 && (mask & 0x80000000u)) {

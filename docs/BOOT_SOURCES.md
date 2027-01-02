@@ -169,3 +169,5 @@ RES boot mail DCD10000, HW_AHBPROT/GPIO/RESETS store+readback.
 Standalone native port; no emulator, no ISO importer.
 
 - m67 DSPCR: WiiBrew Hardware/DSP + Dolphin UDSPControl bit layout; RES auto-clears after reset (phone poll 0x0805), initial INIT|HALT 0x0804, W1C status, PIINT pulse, DMASTAT sync-clear. No code copied.
+
+- m68: DSP boot mail DCD10000 posts on unhalt (phone poll CC005004, last w DSPCR=0); mailbox hi peek/lo pop; boot text removed from game screen, diagnostics in pause About, FPS kept.

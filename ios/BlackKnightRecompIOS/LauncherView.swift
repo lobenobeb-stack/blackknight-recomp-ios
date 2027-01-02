@@ -44,7 +44,7 @@ struct LauncherView: View {
     @AppStorage("fpsMode") private var fpsMode = "original30"
     @AppStorage("touchOpacity") private var touchOpacity = 0.85
     @AppStorage("leftHanded") private var leftHanded = false
-    @AppStorage("showFps") private var showFps = false
+    @AppStorage("showFps") private var showFps = true  // m68 keep FPS on screen
     @AppStorage("haptics") private var haptics = true
     @AppStorage("volume") private var volume = 1.0
     @AppStorage("touchSize") private var touchSize = 1.0
@@ -722,6 +722,8 @@ struct GameView: View {
         pausedMenu = true
         section = "Resume"
         saveText = BKRBridge.saveSummary()
+        bootProgress = BKRBridge.bootProgressSummary()
+        warmupText = BKRBridge.shaderWarmupSummary()
         BKRBridge.setPlayPaused(true)
     }
     private func resume() {
@@ -813,25 +815,6 @@ struct GameView: View {
                         }
                         .accessibilityLabel("Pause menu")
                         Spacer()
-                        if !bootProgress.isEmpty {
-                            VStack(spacing: 4) {
-                                Text(bootProgress)
-                                    .font(MedievalFont.counter)
-                                    .foregroundColor(.white.opacity(0.9))
-                                    .multilineTextAlignment(.center)
-                                if !warmupText.isEmpty {
-                                    Text(warmupText)
-                                        .font(MedievalFont.counter)
-                                        .foregroundColor(paleGold.opacity(0.9))
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.black.opacity(0.5))
-                            .cornerRadius(10)
-                            .padding(.top, 58)
-                            Spacer()
-                        }
                         if showFps, let fpsText {
                             Text(fpsText)
                                 .font(MedievalFont.counter)
@@ -980,6 +963,17 @@ struct GameView: View {
         case "About":
             note("Sonic and the Black Knight — standalone native iPhone port. Metal graphics, touch and controller, your own game copy inside the app. No emulator, no ISO importer.")
             note("Pause stops new guest frames and throttles guest polling until you resume.")
+            if !bootProgress.isEmpty {
+                Text(bootProgress)
+                    .font(MedievalFont.counter)
+                    .foregroundColor(.white.opacity(0.55))
+                    .padding(.top, 8)
+            }
+            if !warmupText.isEmpty {
+                Text(warmupText)
+                    .font(MedievalFont.counter)
+                    .foregroundColor(.white.opacity(0.55))
+            }
         default:
             Button("Resume game") { resume() }
                 .font(MedievalFont.label)

@@ -334,8 +334,8 @@ for banned in ("Text(detail)", "Text(stage)", "diagnostics overlay",
                "statusSummary()", "runtimeSelfTest()"):
     chk(banned not in launcher,
         f"launcher diagnostics clutter back: {banned}")
-chk('@AppStorage("showFps") private var showFps = false' in launcher,
-    "FPS counter must default off (clean Play screen)")
+chk('@AppStorage("showFps") private var showFps = true' in launcher,
+    "m68 FPS counter kept on screen per Gabe")
 for needle in ("3x · 1920p", "Game volume", "Button size",
                "volume: $volume", "touchSize: $touchSize"):
     chk(needle in launcher, f"launcher missing wired setting {needle}")
@@ -479,6 +479,18 @@ gv = launcher.index("struct GameView")
 chk("onApplySettings()" not in launcher[:gv],
     "m67b onApplySettings only inside GameView")
 print("static_check ok (m67b)")
+
+# m68: DSP boot mail on unhalt (phone poll CC005004, last w DSPCR=0);
+# boot text off game screen, diagnostics in pause About, FPS kept.
+hw = (root / "runtime/hw/hollywood.h").read_text()
+chk("prev_dspcr" in hw and "boots on unhalt" in hw,
+    "m68 DSP unhalt boot mail missing")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("Text(bootProgress)") == 1,
+    "m68 boot text only in pause About")
+chk("showFps = true" in launcher and "Text(fpsText)" in launcher,
+    "m68 FPS counter must stay on screen")
+print("static_check ok (m68)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
@@ -677,6 +689,18 @@ gv = launcher.index("struct GameView")
 chk("onApplySettings()" not in launcher[:gv],
     "m67b onApplySettings only inside GameView")
 print("static_check ok (m67b)")
+
+# m68: DSP boot mail on unhalt (phone poll CC005004, last w DSPCR=0);
+# boot text off game screen, diagnostics in pause About, FPS kept.
+hw = (root / "runtime/hw/hollywood.h").read_text()
+chk("prev_dspcr" in hw and "boots on unhalt" in hw,
+    "m68 DSP unhalt boot mail missing")
+launcher = (root / "ios/BlackKnightRecompIOS/LauncherView.swift").read_text()
+chk(launcher.count("Text(bootProgress)") == 1,
+    "m68 boot text only in pause About")
+chk("showFps = true" in launcher and "Text(fpsText)" in launcher,
+    "m68 FPS counter must stay on screen")
+print("static_check ok (m68)")
 
 if errs:
     print("STATIC CHECK FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

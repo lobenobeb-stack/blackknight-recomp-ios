@@ -168,7 +168,8 @@ int main() {
     };
     auto rd = [&](uint32_t ea) { assert(bus.Read(ea, v, 4)); return v; };
     wr(0xCC003004, kPiDsp);            // unmask DSP in PI
-    wr(0xCC005008, 0x0100);            // DSPINTMSK
+    wr(0xCC005008, 0x0100);            // DSPINTMSK (unhalt: m68 boot mail)
+    assert(rd(0xCC005004) == 0xDCD10000u);
     // New ucode -> upload addr mail -> DSP_INIT + DSPINT.
     wr(0xCC005000, 0xCDD10001u);
     wr(0xCC005000, 0x80004000u);

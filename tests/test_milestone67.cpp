@@ -37,7 +37,7 @@ int main() {
   assert(!(hw.pi_cause() & kPiDsp));
   // Unhalt + AID/AR masks store; DMASTAT bits never latch.
   assert(bus.Write(0xCC00500Au, 0x0E50u, 2));
-  assert(rd16(0xCC00500Au) == 0x0850u);
+  assert(rd16(0xCC00500Au) == 0x08D0u);  // m68 unhalt boot mail DSPINT
   // ARAM DMA sets ARINT (mask on -> PI), busy/DMASTAT clear.
   std::vector<uint8_t> ram(0x10000, 0x5A);
   hw.on_guest_read = [&](uint32_t a, uint8_t* d, size_t n) {
@@ -47,13 +47,14 @@ int main() {
   assert(bus.Write(0xCC005020u, 0x80001000u, 4));
   assert(bus.Write(0xCC005024u, 0u, 4));
   assert(bus.Write(0xCC005028u, 64u, 4));
-  assert(rd16(0xCC00500Au) == 0x0870u);  // ARINT set, no DMASTAT
+  assert(rd16(0xCC00500Au) == 0x08F0u);  // ARINT+DSPINT, no DMASTAT
   assert(hw.pi_cause() & kPiDsp);
   // AI DMA (0x5030 addr, 0x5034 ctrl) sets AIDINT.
   bool pcm = false; hw.on_ai_pcm = [&](uint32_t, uint32_t) { pcm = true; };
   assert(bus.Write(0xCC005030u, 0x80002000u, 4));
   assert(bus.Write(0xCC005034u, 0x8001u, 4));
   assert(pcm && (rd16(0xCC00500Au) & 0x0008u));
+  assert(bus.Read(0xCC005004u, v, 4) && v == 0xDCD10000u);  // m68 unhalt boot mail
   // Mailbox in hi/lo pair still sends (CDD10004 resume ack).
   assert(bus.Write(0xCC005000u, 0xCDD10000u, 2));
   assert(bus.Write(0xCC005002u, 0x0004u, 2));
